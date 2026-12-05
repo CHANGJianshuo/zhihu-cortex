@@ -1,0 +1,62 @@
+export type Kind = 'conflict' | 'detox' | 'bridge' | 'live'
+export interface Source {
+  id: string
+  url: string
+  title: string
+  text: string
+  author: string
+  headline: string
+  badge?: string
+  authority?: string | number
+  followed?: boolean
+  votes?: number
+  created?: number // Unix seconds
+  edited?: number
+  saved?: number
+  origin: 'personal' | 'community'
+  region?: string
+  cluster: string
+  side: 'left' | 'right'
+}
+export interface Variable {
+  label: string
+  options: [string, string]
+}
+export interface Verdict {
+  winner: string
+  reason: string
+  action: string
+} // winner is source id
+export interface Insight {
+  id: string
+  kind: Kind
+  title: string
+  sources: [string, string]
+  quotes: [string, string]
+  bias: string
+  explanation: string
+  variables?: [Variable, Variable]
+  verdicts?: [Verdict, Verdict, Verdict, Verdict] // index = first option index * 2 + second
+  previous?: string
+  changed?: string
+  rule?: string
+  adopted?: boolean
+  choice?: number
+}
+export interface Graph {
+  clusters?: {
+    id?: string
+    name: string
+    region: string
+    side: Source['side']
+    size: number
+    medianAgeYears: number | null
+    staleness: number
+  }[]
+  sources: Source[]
+  insights: Insight[]
+  prompts: string[]
+  builtAt: string
+  provenance: string[]
+  warnings: string[]
+}

@@ -1,0 +1,9 @@
+.env
+.env.*
+!.env.example
+.runtime_cache/
+.sessions/
+node_modules/
+.next/
+*.tsbuildinfo
+*.log
