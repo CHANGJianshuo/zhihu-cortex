@@ -39,6 +39,8 @@ function decodeFibers() {
     // Crown paths are 0, sulcal bank paths are 1–3, and short pial edges are 4–7 by shadow.
     banks: new Uint8Array(unpack(data.banks)),
     leftVertices: data.leftVertices,
+    cerebralVertices: data.cerebralVertices,
+    cerebellumVertices: data.cerebellumVertices,
   }
 }
 let fibers: ReturnType<typeof decodeFibers> | undefined
@@ -49,10 +51,11 @@ const key = (x: number, y: number, z: number) =>
   (x + 32) * 4096 + (y + 32) * 64 + z + 32
 
 function indexSegments() {
-  const { positions: p, lengths, banks } = corticalFibers()
+  const { positions: p, lengths, banks, cerebralVertices } = corticalFibers()
   const grid = new Map<number, number[]>()
   let start = 0
   for (const [strand, count] of lengths.entries()) {
+    if (start >= cerebralVertices) break
     if (banks[strand] >= 4) {
       start += count
       continue
@@ -75,46 +78,59 @@ function indexSegments() {
 let segments: ReturnType<typeof indexSegments> | undefined
 
 /** Settle a post near a local gyral strand and route its first connection along the bank. */
-export function placeOnGyrus(target: Vec, side: number, depth: number) {
+function* gyralCandidates(target: Vec, side: number) {
   const grid = (segments ??= indexSegments())
-  const { positions: p, leftVertices } = corticalFibers()
+  const { leftVertices, cerebralVertices } = corticalFibers()
   const [x, y, z] = target
   const ix = cell(x),
     iy = cell(y),
     iz = cell(z)
-  let best = 0.14 ** 2,
-    nearest = -1,
-    along = 0
   for (let a = ix - 1; a <= ix + 1; a++) {
     for (let b = iy - 1; b <= iy + 1; b++) {
       for (let c = iz - 1; c <= iz + 1; c++) {
         const candidates = grid.get(key(a, b, c))
         if (!candidates) continue
         for (const i of candidates) {
-          if (i < leftVertices !== side < 0) continue
-          const k = 3 * i,
-            dx = p[k + 3] - p[k],
-            dy = p[k + 4] - p[k + 1],
-            dz = p[k + 5] - p[k + 2]
-          const t = Math.max(
-            0,
-            Math.min(
-              1,
-              ((x - p[k]) * dx + (y - p[k + 1]) * dy + (z - p[k + 2]) * dz) /
-                (dx * dx + dy * dy + dz * dz || 1),
-            ),
-          )
-          const d =
-            (x - p[k] - t * dx) ** 2 +
-            (y - p[k + 1] - t * dy) ** 2 +
-            (z - p[k + 2] - t * dz) ** 2
-          if (d < best) {
-            best = d
-            nearest = k
-            along = t
-          }
+          if (i >= cerebralVertices || i < leftVertices !== side < 0) continue
+          yield i
         }
       }
+    }
+  }
+}
+
+function settle(
+  target: Vec,
+  candidates: Iterable<number>,
+  radius: number,
+  attraction: number,
+) {
+  const { positions: p } = corticalFibers()
+  const [x, y, z] = target
+  let best = radius * radius,
+    nearest = -1,
+    along = 0
+  for (const i of candidates) {
+    const k = 3 * i,
+      dx = p[k + 3] - p[k],
+      dy = p[k + 4] - p[k + 1],
+      dz = p[k + 5] - p[k + 2]
+    const t = Math.max(
+      0,
+      Math.min(
+        1,
+        ((x - p[k]) * dx + (y - p[k + 1]) * dy + (z - p[k + 2]) * dz) /
+          (dx * dx + dy * dy + dz * dz || 1),
+      ),
+    )
+    const d =
+      (x - p[k] - t * dx) ** 2 +
+      (y - p[k + 1] - t * dy) ** 2 +
+      (z - p[k + 2] - t * dz) ** 2
+    if (d < best) {
+      best = d
+      nearest = k
+      along = t
     }
   }
   const position: Vec = [...target]
@@ -128,12 +144,94 @@ export function placeOnGyrus(target: Vec, side: number, depth: number) {
     const length = Math.hypot(...tangent) || 1
     for (let j = 0; j < 3; j++) {
       // A little of the original offset keeps adjacent posts separately pickable.
-      position[j] += 0.79 * (p[nearest + j] + along * tangent[j] - position[j])
+      position[j] +=
+        attraction * (p[nearest + j] + along * tangent[j] - position[j])
       tangent[j] /= length
     }
   }
-  position[0] = side * pivot + (position[0] - side * pivot) * depth
-  position[1] *= depth
-  position[2] *= depth
   return { p: position, tangent }
+}
+
+export function placeOnGyrus(target: Vec, side: number, depth: number) {
+  const hit = settle(target, gyralCandidates(target, side), 0.14, 0.79)
+  hit.p[0] = side * pivot + (hit.p[0] - side * pivot) * depth
+  hit.p[1] *= depth
+  hit.p[2] *= depth
+  return hit
+}
+
+// The smaller posterior surfaces have separate compact segment lists. An exact
+// nearest-segment search also works across gaps at the end of the medulla.
+function posteriorSegments() {
+  const f = corticalFibers()
+  const left: number[] = [],
+    right: number[] = [],
+    stem: number[] = []
+  let start = 0
+  for (const [strand, length] of f.lengths.entries()) {
+    const end = start + length
+    if (start >= f.cerebralVertices && f.banks[strand] < 4) {
+      for (let i = start; i + 1 < end; i++) {
+        const list =
+          start >= f.cerebellumVertices
+            ? stem
+            : f.positions[i * 3] + f.positions[(i + 1) * 3] < 0
+              ? left
+              : right
+        list.push(i)
+      }
+    }
+    start = end
+  }
+  return { left, right, stem }
+}
+let posterior: ReturnType<typeof posteriorSegments> | undefined
+
+export function placeOnBrainstem(u: number, v: number, depth = 1) {
+  const t = Math.max(0, Math.min(1, (1 - u) / 2))
+  const y = -0.24 - 0.88 * t,
+    x = -0.045 * t,
+    z = -0.22 - 0.38 * t
+  const angle = (v - 0.5) * 2 * Math.PI
+  const radius = 0.12 + 0.11 * Math.sin(Math.PI * t)
+  const target: Vec = [
+    x + radius * Math.sin(angle),
+    y,
+    z + radius * Math.cos(angle),
+  ]
+  const hit = settle(
+    target,
+    (posterior ??= posteriorSegments()).stem,
+    Infinity,
+    0.78,
+  )
+  hit.p[0] = x + (hit.p[0] - x) * depth
+  hit.p[2] = z + (hit.p[2] - z) * depth
+  return hit
+}
+
+export function placeOnCerebellum(
+  u: number,
+  v: number,
+  side: number,
+  depth = 1,
+) {
+  const lat = (Math.max(-1, Math.min(1, u)) * Math.PI) / 2
+  const angle = v * 2 * Math.PI
+  const center: Vec = [side * 0.46, -0.56, -0.81]
+  const target: Vec = [
+    center[0] + side * 0.37 * Math.cos(lat) * Math.cos(angle),
+    center[1] + 0.38 * Math.sin(lat),
+    center[2] + 0.46 * Math.cos(lat) * Math.sin(angle),
+  ]
+  const index = (posterior ??= posteriorSegments())
+  const hit = settle(
+    target,
+    side < 0 ? index.left : index.right,
+    Infinity,
+    0.78,
+  )
+  for (let i = 0; i < 3; i++)
+    hit.p[i] = center[i] + (hit.p[i] - center[i]) * depth
+  return hit
 }

@@ -1,13 +1,14 @@
 'use client'
 import { useState } from 'react'
 import type { Graph, Insight, Source } from '../lib/types'
+import type { Domain, Locus } from '../lib/domains'
 import { Icon } from './Icon'
 
 export const kinds = {
-  conflict: '突触交锋',
-  detox: '髓鞘排毒',
-  bridge: '跨脑暗线',
-  live: '前额叶推演',
+  conflict: '观点分歧',
+  detox: '时效更新',
+  bridge: '跨界关联',
+  live: '即时推演',
 } as const
 export function dateOf(time?: number) {
   return time
@@ -33,16 +34,23 @@ function Evidence({
   full?: boolean
 }) {
   const [more, setMore] = useState(false)
+  const text = quote || source.text || ''
+  const shorten = !full && text.length > 120
   return (
     <article className="evidence-card">
       <div className="evidence-kicker">
-        <span className="source-marker" />
-        {role || (source.origin === 'personal' ? '本人收藏' : '知乎社区')}
+        <span
+          className="origin-pill"
+          data-origin={source.origin}
+        >
+          {source.origin === 'personal' ? '我的收藏' : '知乎补充'}
+        </span>
+        {role}
         {onLocate && (
           <button
             className="link-control locate"
             onClick={() => onLocate(source.id)}
-            title="定位脑内坐标"
+            title="在脑图中定位原帖"
           >
             <Icon name="cross" size={14} /> 定位
           </button>
@@ -51,7 +59,6 @@ function Evidence({
       <h4>
         <a href={source.url} target="_blank" rel="noreferrer">
           {source.title}
-          <Icon name="external" size={13} />
         </a>
       </h4>
       <div className="author">
@@ -72,38 +79,40 @@ function Evidence({
             .join(' · ')}
         </p>
       )}
-      {(quote || source.text) && (
-        <blockquote className={full || more ? '' : 'clamped'}>
-          {quote || source.text}
+      {text && (
+        <blockquote className={shorten && !more ? 'clamped' : undefined}>
+          {text}
         </blockquote>
       )}
       <div className="evidence-foot">
-        <span>
-          {[
-            source.votes !== undefined
-              ? `${source.votes.toLocaleString()} 赞同`
-              : null,
-            source.created ? '发布 ' + dateOf(source.created) : null,
-            source.edited ? '编辑 ' + dateOf(source.edited) : null,
-            source.saved ? '收藏 ' + dateOf(source.saved) : null,
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-        </span>
-        {!full && ((quote || source.text)?.length ?? 0) > 120 && (
-          <button className="link-control" onClick={() => setMore(!more)}>
+        {[
+          source.votes !== undefined
+            ? `${source.votes.toLocaleString()} 赞同`
+            : null,
+          source.created ? '发布 ' + dateOf(source.created) : null,
+          source.edited ? '编辑 ' + dateOf(source.edited) : null,
+          source.saved ? '收藏 ' + dateOf(source.saved) : null,
+        ].map((item) => item && <span key={item}>{item}</span>)}
+      </div>
+      <div className="evidence-links">
+        <a
+          className="source-link"
+          href={source.url}
+          target="_blank"
+          rel="noreferrer"
+        >
+          阅读知乎原帖 <Icon name="external" size={12} />
+        </a>
+        {shorten && (
+          <button
+            className="link-control"
+            aria-expanded={more}
+            onClick={() => setMore(!more)}
+          >
             {more ? '收起' : '展开摘录'}
           </button>
         )}
       </div>
-      <a
-        className="source-link"
-        href={source.url}
-        target="_blank"
-        rel="noreferrer"
-      >
-        阅读全文 <Icon name="external" size={12} />
-      </a>
     </article>
   )
 }
@@ -119,46 +128,43 @@ export function Intro({
 }) {
   return (
     <div className="intro">
-      <div className="module-kicker">
-        <span className="small-dash" />
-        首次连接
-      </div>
       <h2>
-        两篇好回答，
+        两篇高赞回答相左，
         <br />
-        该信哪一个？
+        哪一条更适合你？
       </h2>
       <p className="intro-lede">
-        连接你的知乎收藏，让相反建议在同一组现实条件下交锋。
+        连接知乎账号，将你的收藏自动映射为三维知识脑图，直观对照观点分歧、识别过时结论、发现跨界关联。
       </p>
       <div className="connect-actions">
         <button className="btn blue" onClick={oauth} disabled={busy}>
-          <span className="zh-glyph">知</span>知乎 OAuth 2.0 授权登录
+          <span className="zh-glyph" aria-hidden="true">知</span>
+          使用知乎账号登录
           <Icon name="arrow" />
         </button>
         <button className="btn" onClick={host} disabled={busy}>
           <Icon name="link" />
-          {busy ? '正在连接…' : '直连当前绑定知乎账号'}
+          {busy ? '正在连接…' : '体验默认绑定账号'}
         </button>
       </div>
       <div className="steps">
-        <h3>从收藏到一次决定</h3>
+        <h3>三步读懂脑图</h3>
         {(
           [
             [
               'library',
-              '找到观点分歧',
-              '从收藏和同题讨论中定位给出不同判断的真人回答。',
+              '分区总览',
+              '左脑收纳技术与科学，右脑收纳商业与人文，每颗星点代表一篇真实回答。',
             ],
             [
               'sliders',
-              '拨动你的处境',
-              '切换资源、目标等条件，看哪条经验仍然成立。',
+              '按处境对照',
+              '面对相反建议，切换你的现实条件，查看哪条结论更适用。',
             ],
             [
               'book',
-              '回到证据原点',
-              '读原帖、核对答主背景，把采纳的边界写回皮层。',
+              '核对时效与原文',
+              '对照答主背景、原文摘录与近 90 天讨论，沉淀可靠判断。',
             ],
           ] as const
         ).map(([icon, title, detail]) => (
@@ -179,6 +185,7 @@ export function Intro({
 
 type PanelProps = {
   graph: Graph
+  locusOf?: (id: string) => Locus | undefined
   insight: Insight
   choice: number
   setChoice: (i: number) => void
@@ -191,6 +198,7 @@ type PanelProps = {
 }
 export function InsightPanel({
   graph,
+  locusOf,
   insight: i,
   choice,
   setChoice,
@@ -202,9 +210,14 @@ export function InsightPanel({
   count,
 }: PanelProps) {
   const pair = i.sources.map((id) => graph.sources.find((s) => s.id === id))
+  const locationOf = (s: Source) => {
+    const locus = locusOf?.(s.id)
+    if (locus === 'brainstem') return '脑干'
+    if (locus === 'cerebellum') return '小脑'
+    return s.side === 'left' ? '左脑' : '右脑'
+  }
   const verdict = i.verdicts?.[choice]
   const winner = pair.find((s) => s?.id === verdict?.winner)
-  const [bridgeEnd, setBridgeEnd] = useState(0)
   const acted = i.adopted && (i.choice ?? 0) === choice
   const isConflict = i.kind === 'conflict' || i.kind === 'live'
   return (
@@ -214,7 +227,7 @@ export function InsightPanel({
         <div className="bias-line">
           <Icon name="lens" size={16} />
           <div>
-            <strong>样本与身份偏差</strong>
+            <strong>答主背景与立场差异</strong>
             <p>{i.bias}</p>
           </div>
         </div>
@@ -223,7 +236,7 @@ export function InsightPanel({
         <section className="section-block">
           <h3>
             <Icon name="sliders" />
-            你的当下处境
+            切换你的现实条件
           </h3>
           {i.variables.map((v, idx) => (
             <fieldset className="variable" key={v.label}>
@@ -256,16 +269,16 @@ export function InsightPanel({
         <div aria-live="polite" className="verdict">
           <div className="blue-label">
             <Icon name="pulse" size={15} />
-            当前处境胜出路线
+            当前条件下更参考
           </div>
           <h4>
-            证据 {verdict.winner === i.sources[0] ? 'A' : 'B'}
+            观点 {verdict.winner === i.sources[0] ? 'A' : 'B'}
             {winner?.author ? ' · ' + winner.author : ''}
           </h4>
           <p>{verdict.reason}</p>
           {verdict.action && (
             <div className="action-next">
-              <strong>下一步验证</strong>
+              <strong>行动建议</strong>
               {verdict.action}
             </div>
           )}
@@ -274,9 +287,9 @@ export function InsightPanel({
       {i.kind === 'detox' && (
         <section className="detox-rule">
           {[
-            [i.previous, '当年成立的背景'],
-            [i.changed, '发生变化的前提'],
-            [i.rule, '今天的判断准则'],
+            [i.previous, '当时成立的背景'],
+            [i.changed, '已经变化的前提'],
+            [i.rule, '现在的判断参考'],
           ].map(
             ([value, label]) =>
               value && (
@@ -292,29 +305,28 @@ export function InsightPanel({
         <div className="verdict">
           <div className="blue-label">
             <Icon name="link" />
-            {i.kind === 'bridge' ? '跨学科底层同构' : '成立边界'}
+            {i.kind === 'bridge' ? '跨领域共通逻辑' : '适用边界'}
           </div>
           <p>{i.explanation}</p>
           {i.kind === 'bridge' && i.rule && (
             <div className="action-next">
-              <strong>机制映射与类比边界</strong>
+              <strong>适用边界</strong>
               {i.rule}
             </div>
           )}
         </div>
       )}
       {i.kind === 'bridge' && (
-        <button
-          className="btn w-full"
-          onClick={() => {
-            onLocate(i.sources[bridgeEnd])
-            setBridgeEnd(1 - bridgeEnd)
-          }}
-        >
-          <Icon name="orbit" />
-          漫游至{pair[bridgeEnd]?.side === 'right' ? '右' : '左'}半球证据
-          <Icon name="arrow" />
-        </button>
+        <div className="bridge-locations">
+          {(['left', 'right'] as const).map((side) => {
+            const source = pair.find((s) => s?.side === side)
+            return source && (
+              <button key={side} className="btn" onClick={() => onLocate(source.id)}>
+                <Icon name="cross" size={14} /> 定位{locationOf(source)}原帖
+              </button>
+            )
+          })}
+        </div>
       )}
       <section className="section-block">
         <h3>
@@ -334,12 +346,10 @@ export function InsightPanel({
                       ? '近期实测'
                       : '早期收藏'
                     : i.kind === 'bridge'
-                      ? s.side === 'left'
-                        ? '左半球'
-                        : '右半球'
+                      ? locationOf(s) + '原帖'
                       : k
-                        ? '对照证据 B'
-                        : '对照证据 A'
+                        ? '对照观点 B'
+                        : '对照观点 A'
                 }
               />
             ),
@@ -349,16 +359,14 @@ export function InsightPanel({
         <button className="btn blue" disabled={busy || acted} onClick={onAdopt}>
           <Icon name={acted ? 'check' : 'link'} />
           {acted
-            ? '已刻入皮层'
-            : i.kind === 'detox'
-              ? '淘汰旧执念 · 更新突触'
-              : i.kind === 'live'
-                ? '采纳新边界 · 刻入皮层'
-                : '采纳此边界 · 完成突触重塑'}
+            ? '已校准'
+            : i.adopted || i.kind === 'detox'
+              ? '更新这条判断'
+              : '采纳当前判断'}
         </button>
         {acted && count > 1 && (
           <button className="btn" onClick={onNext}>
-            探索下一处信标
+            查看下一条洞察
             <Icon name="arrow" />
           </button>
         )}
@@ -368,7 +376,7 @@ export function InsightPanel({
           onClick={onChallenge}
         >
           <Icon name="history" />
-          拉取知乎近 90 天新实测踢馆
+          结合近 90 天知乎新讨论复核
         </button>
       </div>
     </div>
@@ -377,26 +385,28 @@ export function InsightPanel({
 
 export function SourcePanel({
   source,
+  domain,
   onProbe,
   busy,
 }: {
   source: Source
+  domain?: Domain
   onProbe: () => void
   busy: boolean
 }) {
   return (
     <div className="source-panel">
       <div className="module-kicker">
-        {source.side === 'left' ? '左' : '右'}半球 ·{' '}
-        {source.region && source.region !== source.cluster
-          ? source.region + ' / '
-          : ''}
+        {domain?.locus === 'brainstem' || domain?.locus === 'cerebellum'
+          ? (domain.locus === 'brainstem' ? '脑干' : '小脑') + ' · ' + domain.name + ' / '
+          : (source.side === 'left' ? '左半球' : '右半球') + ' · ' +
+            (source.region && source.region !== source.cluster ? source.region + ' / ' : '')}
         {source.cluster}
       </div>
       <Evidence source={source} full />
       <button className="btn blue" disabled={busy} onClick={onProbe}>
         <Icon name="pulse" />
-        围绕此帖激活交锋探测
+        查找这篇回答的相关分歧与补充
       </button>
     </div>
   )

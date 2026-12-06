@@ -1,13 +1,12 @@
-"""Bake the cortical drawing from Brain for Blender's pial_Full_mz3 directory.
+"""Bake cerebral, cerebellar and brainstem fibers from Brain for Blender.
 
-Usage: python scripts/prepare-cortex.py /path/to/pial_Full_mz3
+Usage: python scripts/prepare-cortex.py /path/to/pial_Full_mz3 [subcortical_mz3]
 Build-time dependencies: numpy, scipy and scikit-image. Source and license are in the README.
 """
 import base64
 import gzip
 import json
 import struct
-import sys
 from functools import lru_cache
 from pathlib import Path
 
@@ -22,13 +21,13 @@ PIVOT_X = 0.09
 ROWS, COLS = 45, 33
 
 
-def read_pial(path, side):
+def read_pial(path, x_shift):
     data = gzip.decompress(path.read_bytes())
     magic, flags, faces, vertices, skip = struct.unpack_from('<HHIII', data)
     assert magic == 23117 and flags == 3
     ras = np.frombuffer(data, '<f4', vertices * 3, 16 + skip + faces * 12).reshape(-1, 3)
     triangles = np.frombuffer(data, '<i4', faces * 3, 16 + skip).reshape(-1, 3)
-    points = (ras[:, [0, 2, 1]].astype(float) + [side * 2, -0.7, 15]) / 64
+    points = (ras[:, [0, 2, 1]].astype(float) + [x_shift, -0.7, 15]) / 64
     return points, triangles[:, [0, 2, 1]]
 
 
@@ -167,7 +166,11 @@ def pial_edges(v, faces, side, field, rng):
     agreement = np.abs((unit(v[b]-v[a]) * tangent).sum(-1))
     outer_distance = np.linalg.norm(mid-pos[i,j],axis=1)
     weight = (0.12 + agreement**2) * np.clip(1 - outer_distance / 0.28, 0, 1)
-    selected = rng.choice(len(edges), 7600, replace=False, p=weight/weight.sum())
+    return shaded_edges(v, normals, shadow, edges, weight, 7600, rng)
+
+
+def shaded_edges(v, normals, shadow, edges, weight, count, rng):
+    selected = rng.choice(len(edges), count, replace=False, p=weight/weight.sum())
     picked = edges[selected]
     tones = np.minimum(3, np.floor(shadow[picked].mean(1)*4)).astype(int)
     return list(v[picked]), list(normals[picked]), list(4 + tones)
@@ -237,14 +240,140 @@ def cortical_paths(v, faces, side):
     return positions + small, normals + local_normals, banks + tones
 
 
+
+def surface_sections(v, faces, normals, field, levels):
+    """March scalar iso-lines across adjacent triangles, interpolating both position and normal."""
+    edges, ids = np.unique(np.sort(faces[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2), axis=1),
+                           axis=0, return_inverse=True)
+    ids = ids.reshape(-1, 3)
+    a, b = edges.T
+    for level in levels:
+        crossing = (field[a] < level) != (field[b] < level)
+        mask = crossing[ids]
+        pairs = ids[mask].reshape(-1, 2)
+        neighbors = {}
+        for i, j in pairs:
+            neighbors.setdefault(i, []).append(j)
+            neighbors.setdefault(j, []).append(i)
+        while neighbors:
+            first = next(iter(neighbors))
+            path = [first]
+            current = first
+            while current in neighbors:
+                nxt = neighbors.pop(current)[0]
+                if nxt not in neighbors:
+                    break
+                neighbors[nxt].remove(current)
+                path.append(nxt)
+                current = nxt
+            if len(path) < 4:
+                continue
+            path.append(first)
+            i, j = edges[path].T
+            t = ((level - field[i]) / (field[j] - field[i]))[:, None]
+            yield level, v[i] + t * (v[j] - v[i]), unit(normals[i] + t * (normals[j] - normals[i]))
+
+
+def contour_strands(v, faces, normal, field, levels, rng, anterior_only=False):
+    strands = []
+    for _, xyz, directions in surface_sections(v, faces, normal, field, levels):
+        arc = np.r_[0, np.linalg.norm(np.diff(xyz, axis=0), axis=1).cumsum()]
+        start = rng.uniform(0.008, 0.045)
+        while arc[-1] - start > 0.09:
+            end = min(arc[-1], start + rng.uniform(0.28, 0.69))
+            t = np.linspace(start, end, max(5, round((end-start) / 0.022)))
+            path = np.column_stack([np.interp(t, arc, axis) for axis in xyz.T])
+            ns = unit(np.column_stack([np.interp(t, arc, axis) for axis in directions.T]))
+            # Leave the dorsal surface to the longitudinal tracts.
+            if not anterior_only or path[:, 2].mean() > -0.33:
+                strands.append((gaussian_filter1d(path, 0.65, axis=0, mode='nearest'), ns, 0))
+            start = end + rng.uniform(0.025, 0.085)
+    return strands
+
+
+def medullary_strands(v, faces, normal, rng):
+    # Trace fixed azimuths on successive transverse MRI sections. The final section
+    # above the scanner cap supplies the measured footprint of the caudal extension.
+    heights = np.linspace(-0.96, -0.157, 57)
+    sections = {}
+    for h, ring, ns in surface_sections(v, faces, normal, v[:, 1], heights):
+        if h not in sections or len(ring) > len(sections[h][0]):
+            sections[h] = (ring, ns)
+    centers = np.array([(ring.min(0) + ring.max(0)) / 2 for ring, _ in sections.values()])
+    axis = gaussian_filter1d(centers, 1.6, axis=0, mode='nearest')
+    slope = np.polyfit(heights[:9], axis[:9, 2], 1)[0]
+    strands = []
+    for angle in np.linspace(0, 2*np.pi, 16, endpoint=False):
+        path, directions = [], []
+        for (ring, ns), center in zip(sections.values(), axis):
+            # Intersect the actual contour with a ray through the medullary axis.
+            theta = angle + 0.14 * np.sin(4 * center[1] + angle)
+            ray = np.array([np.cos(theta), np.sin(theta)])
+            delta = ring[:, [0, 2]] - center[[0, 2]]
+            signed = delta @ [-ray[1], ray[0]]
+            k = np.flatnonzero((signed[:-1] < 0) != (signed[1:] < 0))
+            t = signed[k] / (signed[k] - signed[k+1])
+            hits = ring[k] + t[:, None] * (ring[k+1] - ring[k])
+            j = np.argmax(hits[:, [0, 2]] @ ray)
+            path.append(hits[j])
+            directions.append(ns[k[j]] + t[j] * (ns[k[j]+1] - ns[k[j]]))
+        path, directions = np.array(path), unit(np.array(directions))
+        drop = np.linspace(rng.uniform(0.12, 0.19), 0, 16, endpoint=False)
+        offset = path[0] - axis[0]
+        tail = axis[0] + (1 - 0.20 * drop[:, None] / 0.19) * offset
+        tail[:, 1] = heights[0] - drop
+        tail[:, 2] -= slope * drop
+        path = np.vstack((tail, path))
+        directions = np.vstack(([directions[0]] * len(tail), directions))
+        arc = np.r_[0, np.linalg.norm(np.diff(path, axis=0), axis=1).cumsum()]
+        start = 0.0
+        while arc[-1] - start >= 0.22:
+            end = min(start + rng.uniform(0.22, 0.46), arc[-1])
+            # Keep the MRI samples inside each stroke and interpolate just the cut points.
+            samples = np.r_[start, arc[(arc > start) & (arc < end)], end]
+            stroke = np.column_stack([np.interp(samples, arc, coord) for coord in path.T])
+            ns = np.column_stack([np.interp(samples, arc, coord) for coord in directions.T])
+            strands.append((stroke, unit(ns)))
+            start = end + rng.uniform(0.045, 0.095)
+    # Scatter bank strokes around the shaft while keeping their baked proportion stable.
+    bank_count = round(0.60 * len(strands))
+    banks = np.zeros(len(strands), dtype=int)
+    banks[:bank_count] = 1 + np.arange(bank_count) % 2
+    rng.shuffle(banks)
+    return [(stroke, ns, bank) for (stroke, ns), bank in zip(strands, banks)]
+
+
+def posterior_paths(v, faces, brainstem, side):
+    rng = np.random.default_rng(2061 + side)
+    normal = vertex_normals(v, faces)
+    shadow = sulcal_shadow(v, normal)
+    x, y, z = v.T
+    if brainstem:
+        strands = medullary_strands(v, faces, normal, rng)
+        field = y + 0.14 * x*x + 0.03 * np.sin(z * 7)
+        strands += contour_strands(v, faces, normal, field, np.linspace(-0.70, -0.44, 16), rng, True)
+    else:
+        # Shallow oblique leaves bend with the hemispheric dome and measured relief.
+        field = y + 0.17*z + 0.13*(x - side*0.39)**2 + 0.025*np.sin(z*6) + 0.009*shadow
+        strands = contour_strands(v, faces, normal, field, np.arange(field.min()+0.015, field.max(), 0.032), rng)
+    paths, directions, banks = map(list, zip(*strands))
+    edges = faces[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2)
+    edges = edges[edges[:, 0] < edges[:, 1]]
+    if brainstem:
+        edges = edges[np.min(y[edges], axis=1) > -0.96]
+    weight = 0.2 + shadow[edges].mean(1)
+    small, ns, tones = shaded_edges(v, normal, shadow, edges, weight, 300 if brainstem else 1350, rng)
+    return paths + small, directions + ns, banks + tones
+
+
 def encoded(a, dtype):
     return base64.b64encode(a.astype(dtype).tobytes()).decode('ascii')
 
 
-def main(folder):
+def main(folder, subcortical):
     positions, normals, envelopes, banks = [], [], [], []
     for prefix, side in [('lh', -1), ('rh', 1)]:
-        p, faces = read_pial(folder / f'{prefix}.pial.mz3', side)
+        p, faces = read_pial(folder / f'{prefix}.pial.mz3', side * 2)
         paths, directions, levels = cortical_paths(p, faces, side)
         positions.extend(paths)
         normals.extend(directions)
@@ -252,6 +381,15 @@ def main(folder):
         if side < 0:
             left = sum(map(len, paths))
         envelopes.append(envelope(p, side))
+    cerebral = sum(map(len, positions))
+    for name, side in [('Left-Cerebellum-Cortex', -1), ('Right-Cerebellum-Cortex', 1), ('Brain-Stem', 0)]:
+        p, faces = read_pial(subcortical / f'{name}.mz3', side * 0.8)
+        paths, directions, levels = posterior_paths(p, faces, side == 0, side)
+        positions.extend(paths)
+        normals.extend(directions)
+        banks.extend(levels)
+        if side == 1:
+            cerebellum = sum(map(len, positions))
     lengths = list(map(len, positions))
     data = {
         'source': 'Brain for Blender, Anderson Winkler. Adapted under CC BY-SA 3.0. https://brainder.org/research/brain-for-blender/',
@@ -259,6 +397,7 @@ def main(folder):
         'positions': encoded(np.rint(np.vstack(positions) * 16384), '<i2'),
         'normals': encoded(np.rint(np.vstack(normals) * 127), 'i1'),
         'lengths': lengths, 'banks': encoded(np.array(banks), 'u1'), 'leftVertices': left,
+        'cerebralVertices': cerebral, 'cerebellumVertices': cerebellum,
         'rows': ROWS, 'columns': COLS, 'axes': AXES.tolist(), 'pivot': PIVOT_X,
         'radii': encoded(np.rint(np.stack(envelopes) * 16384), '<u2'),
     }
@@ -268,4 +407,9 @@ def main(folder):
 
 
 if __name__ == '__main__':
-    main(Path(sys.argv[1]))
+    import argparse
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('pial_dir', type=Path)
+    parser.add_argument('subcortical_dir', type=Path, nargs='?')
+    args = parser.parse_args()
+    main(args.pial_dir, args.subcortical_dir or args.pial_dir.parent / 'subcortical_mz3')

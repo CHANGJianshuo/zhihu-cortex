@@ -1,12 +1,18 @@
-import { domains, shellTint } from '../../lib/domains'
+import {
+  brainstemDomain,
+  cerebellumDomain,
+  domains,
+  shellTint,
+} from '../../lib/domains'
 import { corticalDomain, type transform } from '../cortex-geometry'
 import { FiberDrawing, type FiberFrame, type Ink } from './fibers'
 import { axes, corticalFibers, pivot } from './model'
 
 function vertexDomains() {
-  const { positions, leftVertices } = corticalFibers()
+  const { positions, leftVertices, cerebralVertices, cerebellumVertices } =
+    corticalFibers()
   const regions = new Uint8Array(positions.length / 3)
-  for (let i = 0; i < regions.length; i++) {
+  for (let i = 0; i < cerebralVertices; i++) {
     const side = i < leftVertices ? -1 : 1
     const x = Math.max(0, (side * positions[i * 3] - pivot) / axes[0])
     const y = positions[i * 3 + 1] / axes[1],
@@ -17,6 +23,12 @@ function vertexDomains() {
       side,
     )
   }
+  regions.fill(
+    domains.indexOf(cerebellumDomain),
+    cerebralVertices,
+    cerebellumVertices,
+  )
+  regions.fill(domains.indexOf(brainstemDomain), cerebellumVertices)
   return regions
 }
 let regions: Uint8Array | undefined
@@ -26,10 +38,15 @@ function inksFor(
   focus?: string | null,
   highlighted?: string[],
 ): Ink[] {
+  const subdued = focus || highlighted?.length
   return domains.map((d) => {
-    const selected = focus
-      ? d.region === focus
-      : highlighted?.includes(d.region)
+    const selected = d.region === focus || highlighted?.includes(d.region)
+    if (d.locus && d.locus !== 'cerebrum') {
+      return {
+        color: selected ? d.color : shellTint(d.color),
+        opacity: selected ? 1 : subdued ? 0.2 : populated ? 0.54 : 0.78,
+      }
+    }
     return {
       color: selected ? d.color : shellTint(d.color),
       opacity:

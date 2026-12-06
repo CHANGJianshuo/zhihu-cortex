@@ -17,6 +17,7 @@ import { CortexPainter } from './cortex-painter'
 export type BrainView = 'global' | 'left' | 'right' | 'top'
 export interface BrainProps {
   graph: Graph | null
+  layout?: ReturnType<typeof makeLayout>
   citations?: { rank: number; id: string }[]
   activeHighlight?: BrainHighlight | null
   focusKey?: number
@@ -30,19 +31,19 @@ export interface BrainProps {
   choice?: number
   winningId?: string | null
   focusId?: string | null
-  onSelect: (id: string, kind: TargetKind) => void
+  onSelect: (id: string, kind: TargetKind, level?: Site['level']) => void
   onCollide: (a: string, b: string) => void
 }
 const presets: Record<BrainView, Camera> = {
-  global: { yaw: 1.04, pitch: 0.55, zoom: 1.02 },
-  top: { yaw: Math.PI, pitch: Math.PI / 2, zoom: 1 },
+  global: { yaw: 1.20, pitch: -0.12, zoom: 1.02 },
+  top: { yaw: 0, pitch: Math.PI / 2, zoom: 1 },
   left: { yaw: -Math.PI / 2, pitch: 0.08, zoom: 1.08 },
   right: { yaw: Math.PI / 2, pitch: 0.08, zoom: 1.08 },
 }
 export default function Brain(props: BrainProps) {
   const element = useRef<HTMLCanvasElement>(null)
   const anatomy = useRef<HTMLDivElement>(null)
-  const layout = useMemo(() => makeLayout(props.graph), [props.graph])
+  const layout = useMemo(() => props.layout ?? makeLayout(props.graph), [props.layout, props.graph])
   const state = useRef({ props, layout })
   state.current = { props, layout }
   useEffect(() => {
@@ -181,7 +182,7 @@ export default function Brain(props: BrainProps) {
         h,
         dpr,
         network.sites.length > 0,
-        p.domainFilter,
+        p.domainFilter ?? network.byId.get(p.selectedId ?? '')?.domain,
         p.activeHighlight?.domains,
       )
       painter.draw(w, h, dpr, camera, network, {
@@ -260,7 +261,7 @@ export default function Brain(props: BrainProps) {
         target.pitch = angles.pitch
         target.zoom = Math.max(target.zoom, 1.11)
         lastInteractionTime = performance.now()
-        state.current.props.onSelect(site.id, site.kind)
+        state.current.props.onSelect(site.id, site.kind, site.level)
       }
     }
     const cancel = () => {
@@ -347,7 +348,7 @@ export default function Brain(props: BrainProps) {
         ref={element}
         tabIndex={0}
         role="img"
-        aria-label="可旋转的三维大脑。节点和纤维沿两侧脑回分布，彩色连线连接原帖、话题和领域。方向键旋转，加减键缩放，按住 Shift 依次点击两个话题可寻找共通规律。"
+        aria-label="三维知识脑图，包含大脑、小脑与脑干。点击星点查看回答或洞察。方向键旋转，加减键缩放，按住 Shift 依次点击两个话题可对照原帖。"
         style={{
           display: 'block',
           width: '100%',

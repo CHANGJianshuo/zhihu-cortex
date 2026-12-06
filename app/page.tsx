@@ -12,9 +12,11 @@ import Brain, { type BrainView } from '../components/Brain'
 import Drawer from '../components/Drawer'
 import { Icon, Mark } from '../components/Icon'
 import { InsightPanel, Intro, kinds, SourcePanel } from '../components/Panel'
+import { makeLayout } from '../components/cortex-layout'
+import { domainOf } from '../lib/domains'
+import { matchesLens, sourceYear, type Lens } from '../lib/insight-lens'
 import type { Graph, Insight, Source } from '../lib/types'
 
-type Lens = 'all' | 'conflict' | 'detox' | 'bridge'
 type User = {
   uid: string
   name: string
@@ -22,7 +24,7 @@ type User = {
   headline?: string
   mode: 'host' | 'oauth'
 }
-type Selection = { kind: 'node' | 'cluster' | 'insight'; id: string }
+type Selection = { kind: 'node' | 'cluster' | 'insight'; id: string; level?: 1 | 2 }
 type Quota = {
   APIID: string | number
   APIName: string
@@ -30,11 +32,17 @@ type Quota = {
   TotalQuota: number
 }
 const lenses: [Lens, string][] = [
-  ['all', '全部皮层'],
-  ['conflict', '突触交锋'],
-  ['detox', '过期排毒'],
-  ['bridge', '跨脑暗线'],
+  ['all', '全部洞察'],
+  ['conflict', '观点分歧'],
+  ['detox', '时效更新'],
+  ['bridge', '跨界关联'],
 ]
+const lensDescriptions: Record<Lens, string> = {
+  all: '对照收藏中的观点、时效与跨领域联系。',
+  conflict: '比较不同建议，找到适合当前处境的观点。',
+  detox: '用近期讨论复核早期收藏的结论。',
+  bridge: '在不同领域的回答里寻找共通规律。',
+}
 const views: [BrainView, string][] = [
   ['global', '全局'],
   ['left', '左脑'],
@@ -112,9 +120,11 @@ async function readEvents(
 function errorMessage(e: unknown) {
   return e instanceof Error ? e.message : '连接中断，请重试。'
 }
-function sourceYear(s: Source) {
-  const t = s.saved && s.saved <= Date.now() / 1000 ? s.saved : s.created
-  return t ? new Date(t * 1000).getUTCFullYear() : undefined
+function scrollPanelToTop(panel: HTMLDivElement | null, revealOnMobile: boolean) {
+  if (!panel) return
+  if (revealOnMobile && window.matchMedia('(max-width: 800px)').matches)
+    panel.scrollIntoView({ block: 'start' })
+  else panel.scrollTo({ top: 0 })
 }
 
 export default function Page() {
@@ -125,6 +135,7 @@ export default function Page() {
   const [lens, setLens] = useState<Lens>('all'),
     [view, setView] = useState<BrainView>('global'),
     [resetKey, reset] = useState(0)
+  const [personalOnly, setPersonalOnly] = useState(false)
   const [timeline, setTimeline] = useState(false),
     [year, setYear] = useState(currentYear)
   const [selection, select] = useState<Selection | null>(null),
@@ -153,30 +164,63 @@ export default function Page() {
     panel = useRef<HTMLDivElement>(null),
     epoch = useRef(0),
     running = useRef(false)
-  const active = graph?.insights.find(
+  const cutoff = timeline ? year : null
+  const visibleSources = useMemo(() => {
+    const sources = new Map<string, Source>()
+    for (const s of graph?.sources ?? []) {
+      if (personalOnly && s.origin !== 'personal') continue
+      if (cutoff != null && (sourceYear(s) ?? Infinity) > cutoff) continue
+      sources.set(s.id, s)
+    }
+    return sources
+  }, [graph, cutoff, personalOnly])
+  const visibleInsights = useMemo(
+    () =>
+      graph?.insights.filter((i) => {
+        const a = visibleSources.get(i.sources[0])
+        const b = visibleSources.get(i.sources[1])
+        return a && b && (i.kind !== 'bridge' || a.side !== b.side)
+      }) ?? [],
+    [graph, visibleSources],
+  )
+  const list = useMemo(
+    () => visibleInsights.filter((i) => matchesLens(lens, i.kind)),
+    [visibleInsights, lens],
+  )
+  const lensCounts = useMemo(() => {
+    const counts = { all: visibleInsights.length, conflict: 0, detox: 0, bridge: 0 }
+    for (const i of visibleInsights) counts[i.kind === 'live' ? 'conflict' : i.kind]++
+    return counts
+  }, [visibleInsights])
+  const active = list.find(
     (i) => selection?.kind === 'insight' && i.id === selection.id,
   )
-  const single = graph?.sources.find(
-    (s) => selection?.kind === 'node' && s.id === selection.id,
-  )
+  const single =
+    selection?.kind === 'node' ? visibleSources.get(selection.id) : null
   const region = selection?.kind === 'cluster' ? selection.id : null
-  const members = useMemo(
-    () =>
-      region
-        ? graph?.sources.filter(
-            (s) => s.cluster === region || s.region === region,
-          ) || []
-        : [],
-    [region, graph],
-  )
-  const list =
-    graph?.insights.filter((i) => lens === 'all' || i.kind === lens) || []
+  const layout = useMemo(() => makeLayout(graph), [graph])
+  const selectedHub = region ? layout.byId.get(region) : undefined
+  const isRegion = selectedHub?.level === 1
+  const locus = selectedHub?.locus
+  const membersOf = useCallback((id: string) => Array.from(visibleSources.values()).filter(s => {
+    const topic = layout.byId.get(s.id)?.cluster
+    return topic?.id === id || topic?.cluster?.id === id
+  }), [layout, visibleSources])
+  const members = useMemo(() => region ? membersOf(region) : [], [region, membersOf])
+  const selectedId = active?.id ?? single?.id ?? region
   const selectedIndex = list.findIndex((i) => i.id === active?.id)
   const winner = active?.verdicts?.[choice]?.winner || null
   const personal =
     graph?.sources.filter((s) => s.origin === 'personal').length ?? 0
   const adopted = graph?.insights.filter((i) => i.adopted).length ?? 0
-  const clusterStats = graph?.clusters?.find((c) => c.name === region)
+  const regionName = selectedHub?.label ?? region
+  const averageSavedYears = useMemo(() => {
+    const now = Date.now() / 1000
+    const ages = members.flatMap((s) =>
+      s.origin === 'personal' && s.saved && s.saved <= now ? [(now - s.saved) / 31557600] : [],
+    )
+    return ages.length ? (ages.reduce((a, b) => a + b, 0) / ages.length).toFixed(1) : null
+  }, [members])
   const prompts =
     suggestions?.uid === user?.uid && suggestions
       ? suggestions.items
@@ -198,39 +242,40 @@ export default function Page() {
         }
       })
       .catch(() => {
-        if (mounted) setSuggestionStatus('暂取构建时记录')
+        if (mounted) setSuggestionStatus('显示上次同步的问题')
       })
     return () => {
       mounted = false
     }
   }, [searchOpen, user, suggestions])
 
-  const selectInsight = useCallback((i: Insight) => {
+  const selectInsight = useCallback((i: Insight, revealPanel = false) => {
     select({ kind: 'insight', id: i.id })
     setChoice(i.choice ?? 0)
     focus(i.id)
-    panel.current?.scrollTo({ top: 0 })
+    scrollPanelToTop(panel.current, revealPanel)
+  }, [])
+  const showOverview = useCallback((revealPanel = false) => {
+    select(null)
+    focus(null)
+    reset((n) => n + 1)
+    scrollPanelToTop(panel.current, revealPanel)
   }, [])
   const loadGraph = useCallback(
     (g: Graph) => {
       setGraph(g)
       setLens('all')
       setTimeline(false)
+      setPersonalOnly(false)
       setYear(currentYear)
-      const first =
-        g.insights.find((i) => i.kind === 'conflict') || g.insights[0]
-      if (first) selectInsight(first)
-      else {
-        select(null)
-        focus(null)
-      }
+      showOverview()
     },
-    [selectInsight],
+    [showOverview],
   )
 
   const build = useCallback(
     async (id: number) => {
-      setProgress('请求同步知乎记忆')
+      setProgress('正在同步知乎收藏…')
       setBusy('build')
       setError('')
       await readEvents('/api/build', {}, (event) => {
@@ -238,7 +283,7 @@ export default function Page() {
         if (event.message) setProgress(event.message)
         if (event.graph) {
           loadGraph(event.graph)
-          setNotice('已同步知乎记忆')
+          setNotice('已同步知乎收藏')
         }
       })
     },
@@ -403,6 +448,7 @@ export default function Page() {
             setLens('all')
             selectInsight(event.insight)
             setQuery(q)
+            setPersonalOnly(false)
             setTimeline(false)
             setDialog(null)
           }
@@ -418,17 +464,12 @@ export default function Page() {
         choice,
       })
       setGraph(g)
-      setNotice('已将当前处境与判断写入皮层')
+      setNotice('已记录你的判断偏好')
     })
   }
   function changeLens(l: Lens) {
     setLens(l)
-    const next = graph?.insights.find((i) => l === 'all' || l === i.kind)
-    if (next) selectInsight(next)
-    else {
-      select(null)
-      focus(null)
-    }
+    showOverview()
   }
   function cruise(direction: number) {
     if (list.length)
@@ -436,33 +477,33 @@ export default function Page() {
         list[
           (Math.max(0, selectedIndex) + direction + list.length) % list.length
         ],
+        true,
       )
   }
-  function onSelect(id: string, kind: 'node' | 'cluster' | 'insight') {
+  function onSelect(id: string, kind: Selection['kind'], revealPanel = false, level?: 1 | 2) {
     if (kind === 'insight') {
       const i = graph?.insights.find((x) => x.id === id)
       if (i) {
-        if (lens !== 'all' && lens !== i.kind) setLens('all')
-        selectInsight(i)
+        if (!matchesLens(lens, i.kind)) setLens('all')
+        selectInsight(i, revealPanel)
       }
     } else {
-      select({ kind, id })
+      select({ kind, id, level })
       focus(id)
-      panel.current?.scrollTo({ top: 0 })
+      scrollPanelToTop(panel.current, revealPanel)
     }
   }
   function collide(a: string, b: string) {
     const pair = [a, b]
       .map(
         (k) =>
-          graph?.sources
-            .filter((s) => s.cluster === k || s.region === k)
+          membersOf(k)
             .sort((x, y) => (y.votes ?? 0) - (x.votes ?? 0))[0],
       )
       .filter((s): s is Source => Boolean(s))
     if (pair.length === 2)
       detect(
-        `「${a}」与「${b}」的经验在什么条件下可以互相验证？`,
+        `「${layout.byId.get(a)?.label ?? a}」与「${layout.byId.get(b)?.label ?? b}」的经验在什么条件下可以互相验证？`,
         'collision',
         pair.map((s) => s.id),
       )
@@ -471,7 +512,7 @@ export default function Page() {
   const busyLabel = ['live', 'challenge', 'collision'].includes(busy)
     ? progress
     : busy === 'adopt'
-      ? '正在写入皮层…'
+      ? '正在保存判断…'
       : ''
   const warning = graph?.warnings?.length ?? 0
   const total = graph?.sources.length ?? 0
@@ -480,10 +521,8 @@ export default function Page() {
       <header className="topbar">
         <div className="brand">
           <Mark />
-          <span>
-            知屿<span className="brand-dot">·</span>第二皮层
-          </span>
-          <small>ZhiCortex</small>
+          <span>知屿</span>
+          <small>知识脑图</small>
         </div>
         <div
           className="search-wrap"
@@ -504,13 +543,13 @@ export default function Page() {
               ref={search}
               value={query}
               maxLength={500}
-              aria-label="前额叶实时探测"
-              placeholder="输入现实纠结或知乎议题，激活前额叶…"
+              aria-label="搜索问题或话题"
+              placeholder="输入问题或话题，对照收藏与知乎高赞回答"
               onFocus={() => setSearchOpen(true)}
               onChange={(e) => setQuery(e.target.value)}
             />
             {query ? (
-              <button type="submit" disabled={!!busy} aria-label="开始推演">
+              <button type="submit" disabled={!!busy} aria-label="查找相关回答">
                 <Icon name="arrow" />
               </button>
             ) : (
@@ -539,7 +578,7 @@ export default function Page() {
               ) : (
                 <p>
                   {user
-                    ? '当前图谱暂无推荐问题，可输入议题探测。'
+                    ? '暂无推荐问题，可直接输入你想了解的话题。'
                     : '连接知乎后可读取热榜与个性化推荐。'}
                 </p>
               )}
@@ -547,9 +586,13 @@ export default function Page() {
           )}
         </div>
         <div className="header-tools">
-          <button className="quota-button" onClick={showQuota}>
+          <button
+            className="quota-button"
+            onClick={showQuota}
+            aria-label="数据与额度"
+          >
             <Icon name="pulse" />
-            <span>API 溯源与配额</span>
+            <span>数据与额度</span>
           </button>
           <i className="v-rule" />
           <button
@@ -570,28 +613,27 @@ export default function Page() {
       </header>
 
       <div className="workspace">
-        <section className="stage" aria-label="三维认知连接组">
+        <section className="stage" aria-label="三维知识脑图">
           <div className="stage-heading">
-            <div>
-              <div className="atlas-kicker">
-                <span className="line-mark" />
-                CORTICAL ATLAS
-              </div>
-              <h1>认知连接组</h1>
-            </div>
-            <div className="status-pill">
-              <i className={graph ? 'online' : ''} />
-              {busy === 'build' ? '同步中' : graph ? '图谱已连接' : '解剖预览'}
-            </div>
+            <h1>知识脑图</h1>
+            <span className="atlas-meta">
+              {busy === 'build' ? (
+                '正在同步知乎收藏…'
+              ) : graph ? (
+                <>共 <b>{total.toLocaleString('zh-CN')}</b> 篇 · 我的收藏 {personal} · 知乎补充 {total - personal}</>
+              ) : (
+                '全脑解剖预览'
+              )}
+            </span>
           </div>
-          <div className="lens-toolbar" aria-label="皮层透镜">
+          <div className="lens-toolbar" role="group" aria-label="洞察分类">
             {lenses.map(([l, name]) => (
               <button
                 aria-pressed={lens === l}
                 key={l}
                 onClick={() => changeLens(l)}
               >
-                {name}
+                {name}{graph && <span className="lens-count">{lensCounts[l]}</span>}
               </button>
             ))}
           </div>
@@ -599,22 +641,24 @@ export default function Page() {
             <div className="atlas-viewport">
               <Brain
                 graph={graph}
+                layout={layout}
+                personalOnly={personalOnly}
                 lens={lens}
                 view={view}
                 resetKey={resetKey}
-                year={timeline ? year : null}
-                selectedId={selection?.id ?? null}
+                year={cutoff}
+                selectedId={selectedId}
                 winningId={winner}
                 choice={choice}
-                focusId={focusId}
-                onSelect={onSelect}
+                focusId={selectedId ? focusId : null}
+                onSelect={(id, kind, level) => onSelect(id, kind, true, level)}
                 onCollide={collide}
               />
             </div>
             {busy === 'build' && (
               <div className="build-overlay" role="status">
                 <div className="building-line" />
-                <strong>正在构建认知连接组</strong>
+                <strong>正在构建知识脑图</strong>
                 <span>{progress}</span>
               </div>
             )}
@@ -624,32 +668,31 @@ export default function Page() {
               <div className="stage-legend">
                 <span>
                   <i className="dot private-dot" />
-                  本人收藏 <b>{personal}</b>
+                  我的收藏 <b>{personal}</b>
                 </span>
-                <span>
+                <span title="为对照分歧或补充新近进展自动关联的知乎高赞回答">
                   <i className="dot community-dot" />
-                  社区外延 <b>{total - personal}</b>
+                  知乎补充 <b>{total - personal}</b>
                 </span>
                 <span>
                   <i className="dot signal-dot" />
-                  待校准信标
+                  洞察信标
                 </span>
                 <span>
                   <i className="dot active-dot" />
-                  激活回路
+                  当前聚焦
                 </span>
               </div>
             ) : (
               <div className="stage-legend">
-                <span className="preview-caption">
+                <span>
                   <Icon name="layers" size={14} />
-                  参数化双半球解剖模型
+                  全脑星图 · 左脑理工科研 · 右脑商业人文 · 小脑与脑干
                 </span>
-                <span>连接后可查看个人记忆突触</span>
               </div>
             )}
             <div className="view-row">
-              <div className="view-selector">
+              <div className="view-selector" role="group" aria-label="脑图视角">
                 <Icon name="cube" size={16} />
                 {views.map(([v, label]) => (
                   <button
@@ -674,36 +717,45 @@ export default function Page() {
                   <Icon name="rotate" size={14} />
                 </button>
               </div>
-              <button
-                className={'time-btn' + (timeline ? ' on' : '')}
-                aria-expanded={timeline}
-                onClick={() => setTimeline(!timeline)}
-              >
-                <Icon name="history" size={15} />
-                皮层时间轴
-              </button>
+              {graph && (
+                <div className="stage-filters">
+                  <button
+                    className={'time-btn' + (personalOnly ? ' on' : '')}
+                    aria-pressed={personalOnly}
+                    onClick={() => {
+                      setPersonalOnly(!personalOnly)
+                      showOverview()
+                    }}
+                  >
+                    仅看收藏
+                  </button>
+                  <button
+                    className={'time-btn' + (timeline ? ' on' : '')}
+                    aria-expanded={timeline}
+                    onClick={() => setTimeline(!timeline)}
+                  >
+                    <Icon name="history" size={15} />
+                    时间轴
+                  </button>
+                </div>
+              )}
             </div>
-            {timeline && (
+            {graph && timeline && (
               <div className="time-track">
                 <label htmlFor="year">2015</label>
                 <input
                   id="year"
-                  aria-label="皮层可见年份上限"
+                  aria-label="显示截至哪一年的回答"
                   type="range"
                   min={2015}
                   max={currentYear}
                   value={year}
-                  onChange={(e) => setYear(Number(e.target.value))}
+                  onChange={(e) => {
+                    setYear(Number(e.target.value))
+                    if (selection) showOverview()
+                  }}
                 />
-                <output>{year}</output>
-                <span>
-                  {graph
-                    ? graph.sources.filter((s) => {
-                        const sy = sourceYear(s)
-                        return sy !== undefined && sy <= year
-                      }).length + ' 篇有日期证据'
-                    : '待连接'}
-                </span>
+                <output htmlFor="year">截至 {year} 年 · {visibleSources.size} 篇</output>
               </div>
             )}
           </div>
@@ -713,14 +765,14 @@ export default function Page() {
           <div className="chamber-head">
             <span>
               <Icon name="scan" size={18} />
-              突触推演舱
+              {single ? '原帖详情' : region ? '脑区概览' : '洞察与对照'}
             </span>
             {active && (
               <div className="cruise">
                 <button
                   disabled={list.length < 2}
                   onClick={() => cruise(-1)}
-                  aria-label="上一处信标"
+                  aria-label="上一条洞察"
                 >
                   <Icon name="left" size={14} />
                 </button>
@@ -731,7 +783,7 @@ export default function Page() {
                 <button
                   disabled={list.length < 2}
                   onClick={() => cruise(1)}
-                  aria-label="下一处信标"
+                  aria-label="下一条洞察"
                 >
                   <Icon name="right" size={14} />
                 </button>
@@ -757,6 +809,11 @@ export default function Page() {
                 </button>
               </div>
             )}
+            {(active || single || region) && (
+              <button className="overview-back" onClick={() => showOverview(true)}>
+                <Icon name="left" size={14} /> 返回洞察列表
+              </button>
+            )}
             {!user ? (
               <Intro
                 oauth={() => setDialog('oauth')}
@@ -767,7 +824,7 @@ export default function Page() {
               <div className="empty-state">
                 <Icon name="pulse" size={24} />
                 <h2>
-                  {busy === 'build' ? '正在连接你的记忆' : '等待收藏同步'}
+                  {busy === 'build' ? '正在同步知乎收藏' : '等待收藏同步'}
                 </h2>
                 <p>
                   {busy === 'build'
@@ -777,7 +834,7 @@ export default function Page() {
                 {!busy && (
                   <button className="btn" onClick={sync}>
                     <Icon name="rotate" />
-                    重新同步知乎记忆
+                    重新同步知乎收藏
                   </button>
                 )}
               </div>
@@ -786,12 +843,13 @@ export default function Page() {
                 <div className={'module-kicker ' + active.kind}>
                   <span className="small-dash" />
                   {kinds[active.kind]}
-                  {active.adopted && <span className="adopt-tag">已重塑</span>}
+                  {active.adopted && <span className="adopt-tag">已校准</span>}
                 </div>
                 <InsightPanel
                   key={active.id}
                   graph={graph}
                   insight={active}
+                  locusOf={(id) => layout.byId.get(id)?.locus}
                   choice={choice}
                   setChoice={setChoice}
                   onLocate={focus}
@@ -807,22 +865,22 @@ export default function Page() {
             ) : single ? (
               <SourcePanel
                 source={single}
+                domain={domainOf(layout.byId.get(single.id)?.domain)}
                 onProbe={() => detect(single.title, 'live', [single.id])}
                 busy={!!busy}
               />
             ) : region ? (
               <div className="region-panel">
                 <div className="module-kicker">
-                  {clusterStats ? '议题核团' : '宏观脑区'}
+                  {locus === 'brainstem' ? (isRegion ? '脑干中枢' : '脑干话题')
+                    : locus === 'cerebellum' ? (isRegion ? '小脑中枢' : '小脑话题')
+                    : isRegion ? '知识脑区' : '细分话题'}
                 </div>
-                <h2>{region}</h2>
+                <h2>{regionName}</h2>
+                {isRegion && regionName !== selectedHub?.domain && <p>{selectedHub?.domain}</p>}
                 <p>
-                  {members.length} 篇真实证据
-                  {clusterStats && ' · ' + clusterStats.region}
-                  {clusterStats?.medianAgeYears != null &&
-                    ' · 私藏原帖中位年龄 ' +
-                      clusterStats.medianAgeYears +
-                      ' 年'}
+                  {members.length} 篇回答
+                  {averageSavedYears !== null && ' · 平均收藏跨度 ' + averageSavedYears + ' 年'}
                 </p>
                 {!!members.length && (
                   <button
@@ -833,30 +891,56 @@ export default function Page() {
                     }
                   >
                     <Icon name="pulse" />
-                    围绕核团证据发起探测
+                    围绕该话题展开对照
                   </button>
                 )}
                 {members.map((s) => (
                   <button
                     className="region-source"
                     key={s.id}
-                    onClick={() => onSelect(s.id, 'node')}
+                    onClick={() => onSelect(s.id, 'node', true)}
                   >
                     <span>{s.title}</span>
                     <Icon name="right" size={14} />
                   </button>
                 ))}
               </div>
+            ) : list.length ? (
+              <section className="insight-overview" aria-label="洞察列表">
+                <h2>
+                  {lens === 'all'
+                    ? '全部洞察'
+                    : lenses.find(([l]) => l === lens)?.[1]}
+                  <span>{list.length} 处</span>
+                </h2>
+                <p className="lens-description">{lensDescriptions[lens]}</p>
+                <ul>
+                  {list.map((i) => (
+                    <li key={i.id} data-kind={i.kind}>
+                      <button
+                        className="region-source"
+                        onClick={() => selectInsight(i, true)}
+                      >
+                        <span>
+                          {i.title}
+                          <small>{kinds[i.kind]}</small>
+                        </span>
+                        <Icon name="right" size={14} />
+                      </button>
+                    </li>
+                  ))}
+                </ul>
+              </section>
             ) : (
               <div className="empty-state">
                 <Icon name="layers" size={24} />
                 <h2>
                   暂无
                   {lens === 'all'
-                    ? '可验证的信标'
+                    ? '可见洞察'
                     : lenses.find((l) => l[0] === lens)?.[1]}
                 </h2>
-                <p>可以点选脑内原帖，或在顶部输入你的议题继续探测。</p>
+                <p>可以调整筛选、点击原帖，或在顶部输入问题。</p>
                 {warning > 0 && (
                   <button className="btn" onClick={showQuota}>
                     查看构建记录
@@ -874,13 +958,13 @@ export default function Page() {
           {graph ? '知乎图谱已就绪' : user ? '知乎已连接' : '知乎尚未连接'}
           <span className="footer-div" />{' '}
           <span className="desktop-inline">
-            拖动旋转 · 滚轮缩放{graph ? ' · Shift + 点选两个核团碰撞' : ''}
+            拖动旋转 · 滚轮缩放{graph ? ' · Shift + 点选两个话题进行对照' : ''}
           </span>
         </div>
         <div>
           {graph ? (
             <>
-              <span>已重塑 {adopted} 处</span>
+              <span>已校准 {adopted} 处</span>
               <span className="footer-div" />
               <span>
                 {new Date(graph.builtAt).toLocaleString('zh-CN', {
@@ -896,7 +980,7 @@ export default function Page() {
               )}
             </>
           ) : (
-            <span>数据源 · 知乎开放平台</span>
+            <span>数据来源 · 知乎开放平台</span>
           )}
         </div>
       </footer>
@@ -913,7 +997,7 @@ export default function Page() {
               ? '连接知乎'
               : dialog === 'account'
                 ? '当前知乎会话'
-                : 'API 溯源与配额'
+                : '数据来源与接口额度'
           }
           onClose={() => setDialog(null)}
         >
@@ -925,7 +1009,7 @@ export default function Page() {
               </div>
               <h3>授权你的知乎账号</h3>
               <p>
-                使用赛事下发的应用凭证打开知乎授权页。授权完成后，在这里构建自己的第二皮层。
+                使用应用凭证前往知乎授权，连接后即可查看你的收藏脑图。
               </p>
               <form className="oauth-form" onSubmit={login}>
                 <label>
@@ -959,11 +1043,11 @@ export default function Page() {
                 </button>
               </form>
               <div className="drawer-section">
-                <h3>直连宿主账号</h3>
+                <h3>体验绑定账号</h3>
                 <p>使用服务端已绑定的知乎账号，读取该账号的真实收藏与关注。</p>
                 <button className="btn w-full" disabled={!!busy} onClick={host}>
                   <Icon name="link" />
-                  以当前绑定知乎账号直连进入外脑
+                  使用已绑定账号直接进入
                 </button>
               </div>
             </>
@@ -1031,9 +1115,9 @@ export default function Page() {
               </div>
               <div className="drawer-section">
                 <h3>脑图的数据来源</h3>
-                <p>细纤维显示脑回的纹理，较粗的彩线连接原帖、话题和领域。点击话题可以展开它的来源连线。</p>
+                <p>脑干汇集日常经验，小脑收纳实操话题。星点对应原帖，彩线连接相关话题与脑区。点击星点或脑区名称可查看详情。</p>
                 <p>
-                  脑图外形改编自 Anderson Winkler 的{' '}
+                  大脑双半球、小脑与脑干取自同一套 fsaverage MRI 分割表面。延髓下端按扫描截面的走向延伸，内部光点示意信号传递。模型改编自 Anderson Winkler 的{' '}
                   <a href="https://brainder.org/research/brain-for-blender/" target="_blank" rel="noreferrer">
                     Brain for Blender
                   </a>
@@ -1049,7 +1133,7 @@ export default function Page() {
                       <dd>{new Date(graph.builtAt).toLocaleString('zh-CN')}</dd>
                       <dt>真实原帖</dt>
                       <dd>{total} 篇</dd>
-                      <dt>已重塑突触</dt>
+                      <dt>已校准判断</dt>
                       <dd>{adopted} 处</dd>
                     </dl>
                     {graph.provenance.map((p, k) => (
@@ -1067,7 +1151,7 @@ export default function Page() {
                     )}
                   </>
                 ) : (
-                  <p>图谱构建后将显示请求来源、构建时间与重塑记录。</p>
+                  <p>同步后可查看来源、同步时间与判断记录。</p>
                 )}
               </div>
             </>

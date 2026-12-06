@@ -1,6 +1,7 @@
 import type { BrainHighlight } from '../lib/types'
+import { matchesLens } from '../lib/insight-lens'
 import type { BrainView } from './Brain'
-import { domains } from '../lib/domains'
+import { domains, type Locus } from '../lib/domains'
 import {
   clamp,
   transform,
@@ -35,15 +36,24 @@ interface VisibleState {
   boost?: number
 }
 const BLUE = domains[0].color,
-  CORAL = '#FF92AC'
+  CORAL = '#DCA1AC'
 const linkStyles = {
-  source: { width: 1.04, alpha: 0.56 },
-  branch: { width: 1.42, alpha: 0.71 },
-  expanded: { width: 1.05, alpha: 0.47 },
-  focused: { width: 1.78, alpha: 0.88 },
+  source: { width: 0.82, alpha: 0.57 },
+  branch: { width: 1.02, alpha: 0.68 },
+  expanded: { width: 0.82, alpha: 0.48 },
+  focused: { width: 1.15, alpha: 0.82 },
 }
+function frontVisible(locus: Locus | undefined, z: number, view?: BrainView, threshold = -0.12) {
+  if (view !== 'top') {
+    if (locus === 'brainstem') return true
+    if (locus === 'cerebellum') return z >= -0.48
+  }
+  return z >= threshold
+}
+
 const TAU = 2 * Math.PI
 interface ProjectedStem {
+  locus?: Locus
   controls: Fiber['controls']
   a: Projection
   b: Projection
@@ -55,7 +65,7 @@ interface ProjectedStem {
 }
 const point = (): Projection => ({ x: 0, y: 0, z: 0, scale: 1 })
 const fontStack =
-  '-apple-system, BlinkMacSystemFont, "PingFang SC", "Microsoft YaHei", sans-serif'
+  'system-ui, "PingFang SC", "Microsoft YaHei", "Noto Sans CJK SC", sans-serif'
 
 function circle(
   ctx: CanvasRenderingContext2D,
@@ -71,8 +81,8 @@ function circle(
 function strokeLight(ctx: CanvasRenderingContext2D) {
   const alpha = ctx.globalAlpha,
     width = ctx.lineWidth
-  ctx.globalAlpha = alpha * 0.12
-  ctx.lineWidth = width + 3
+  ctx.globalAlpha = alpha * 0.075
+  ctx.lineWidth = width + 1.7
   ctx.stroke()
   ctx.globalAlpha = alpha
   ctx.lineWidth = width
@@ -136,16 +146,19 @@ function prepareScene(layout: Layout, state: VisibleState) {
     if (s.cluster?.cluster) allowed.add(s.cluster.cluster)
   }
   const lensIds = new Set<string>()
-  const active = layout.byId.get(state.selectedId ?? '')?.insight
+  const categoryLens = state.lens !== 'all'
+  const isInDomain = (site: Site) =>
+    !state.domainFilter ||
+    site.domain === state.domainFilter ||
+    !!site.insight?.sources.some(
+      (id) => layout.byId.get(id)?.domain === state.domainFilter,
+    )
   for (const s of layout.sites) {
     const ins = s.insight
     if (!ins || !ins.sources.every((id) => allowed.has(layout.byId.get(id)!)))
       continue
     allowed.add(s)
-    if (
-      ins.kind !== state.lens &&
-      !(state.lens === 'conflict' && ins.kind === 'live')
-    )
+    if (!categoryLens || !matchesLens(state.lens, ins.kind) || !isInDomain(s))
       continue
     lensIds.add(s.id)
     for (const id of ins.sources) {
@@ -156,19 +169,23 @@ function prepareScene(layout: Layout, state: VisibleState) {
         lensIds.add(cluster.cluster.id)
     }
   }
+  const selectedSite = layout.byId.get(state.selectedId ?? '')
+  const active =
+    selectedSite &&
+    allowed.has(selectedSite) &&
+    isInDomain(selectedSite) &&
+    (!categoryLens || lensIds.has(selectedSite.id))
+      ? selectedSite.insight
+      : undefined
   const ranks = new Map(state.citations?.map((c) => [c.id, c.rank]))
   const highlight = state.activeHighlight
   const sites = Array.from(allowed, (site) => {
-    const inDomain =
-      !state.domainFilter ||
-      site.domain === state.domainFilter ||
-      !!site.insight?.sources.some(
-        (id) => layout.byId.get(id)?.domain === state.domainFilter,
-      )
+    const inDomain = isInDomain(site)
     const domainOpacity = !state.domainFilter ? 1 : inDomain ? 1.45 : 0.14
     const lensMatch = state.lens === 'all' || lensIds.has(site.id)
     const visible = inDomain && lensMatch
-    const selected = site.id === state.selectedId || site.id === state.shiftId
+    const selected =
+      visible && (site.id === state.selectedId || site.id === state.shiftId)
     const rank = ranks.get(site.id)
     const lit =
       !highlight ||
@@ -176,11 +193,14 @@ function prepareScene(layout: Layout, state: VisibleState) {
       highlight.nodeIds.includes(site.id) ||
       highlight.domains.includes(site.domain ?? '') ||
       highlight.clusters.includes(site.id) ||
+      highlight.clusters.includes(site.cluster?.label ?? site.label) ||
       highlight.clusters.includes(site.cluster?.id ?? site.id)
+    const featured = categoryLens && visible && lit && site.kind !== 'cluster'
     const accent =
-      !!rank || selected || site.id === state.focusId || site === state.hover
-    const cited = active?.sources.includes(site.id) ?? false
-    const winning = site.id === state.winningId
+      visible &&
+      (!!rank || selected || site.id === state.focusId || site === state.hover)
+    const cited = visible && !!active?.sources.includes(site.id)
+    const winning = cited && site.id === state.winningId
     const color =
       site.insight?.adopted || site.insight?.kind === 'bridge'
         ? BLUE
@@ -188,8 +208,7 @@ function prepareScene(layout: Layout, state: VisibleState) {
           ? CORAL
           : (site.color ?? '#AAC8E3')
     const chars = Array.from(site.label)
-    const limit =
-      selected || site === state.hover ? 28 : site.kind === 'node' ? 16 : 18
+    const limit = selected || site === state.hover ? 28 : site.insight ? 13 : 16
     const title =
       chars.length > limit
         ? chars.slice(0, limit - 1).join('') + '…'
@@ -204,9 +223,10 @@ function prepareScene(layout: Layout, state: VisibleState) {
       opacity:
         (lit ? 1 : 0.16) *
         domainOpacity *
-        (lensMatch || accent || cited ? 1 : 0.14),
+        (lensMatch || accent || cited ? 1 : 0.2),
       p: point(),
       visible,
+      featured,
       selected,
       accent,
       cited,
@@ -229,13 +249,14 @@ function prepareScene(layout: Layout, state: VisibleState) {
     const from = bySite.get(fiber.from),
       to = bySite.get(fiber.to)
     if (!from || !to) return []
-    const chosen = !!fiber.insight && fiber.insight.id === state.selectedId
+    const chosen = !!fiber.insight && fiber.insight.id === active?.id
     const winner =
       chosen &&
       (!state.winningId || fiber.insight?.kind === 'bridge' || to.winning)
     const focused = from.accent || from.cited || from.winning
     const expanded =
       to.accent ||
+      from.featured ||
       (!!state.domainFilter && from.inDomain && to.inDomain) ||
       (!!highlight && from.lit && to.lit)
     const leaf = fiber.from.kind === 'node'
@@ -247,8 +268,9 @@ function prepareScene(layout: Layout, state: VisibleState) {
     const visible =
       (from.lit || to.lit) &&
       (from.inDomain || to.inDomain) &&
-      (state.lens === 'all' ||
+      (!categoryLens ||
         (fiber.insight ? lensIds.has(fiber.insight.id) : from.visible))
+    if (categoryLens && fiber.insight && !visible) return []
     if (!fiber.insight && leaf && !expanded && !focused) {
       if (!visible || !from.visible) return []
       const count = sampled.get(to.site) ?? 0
@@ -273,6 +295,7 @@ function prepareScene(layout: Layout, state: VisibleState) {
       if (!stem) {
         stem = {
           controls: fiber.stem,
+          locus: fiber.from.locus,
           a: point(),
           b: point(),
           c: point(),
@@ -294,6 +317,7 @@ function prepareScene(layout: Layout, state: VisibleState) {
         to,
         visible,
         chosen,
+        featured: categoryLens && visible && !!fiber.insight,
         style,
         stem,
         winner,
@@ -315,7 +339,7 @@ function prepareScene(layout: Layout, state: VisibleState) {
   const dots = new Map<string, typeof sites>()
   const hubs: typeof sites = []
   for (const m of sites) {
-    if (m.site.kind !== 'node' || m.accent || m.cited || m.winning) {
+    if (m.site.kind !== 'node' || m.featured || m.accent || m.cited) {
       hubs.push(m)
       continue
     }
@@ -334,6 +358,7 @@ function prepareScene(layout: Layout, state: VisibleState) {
     hubs,
     insightFibers: fibers.filter((f) => f.fiber.insight),
     pulseFibers: fibers.filter((f) => f.visible),
+    projections: fibers.filter(f => f.visible && f.fiber.projection),
     bridges: fibers.filter(
       (f) => f.visible && f.fiber.insight?.kind === 'bridge',
     ),
@@ -342,7 +367,7 @@ function prepareScene(layout: Layout, state: VisibleState) {
 }
 type Scene = ReturnType<typeof prepareScene>
 type Mark = Scene['sites'][number]
-type Box = { x: number; y: number; right: number; bottom: number }
+type Box = { x: number; y: number; right: number; bottom: number; site?: Site }
 
 export class CortexPainter {
   private stars = new Map<string, HTMLCanvasElement>()
@@ -384,11 +409,16 @@ export class CortexPainter {
         dy = y - m.p.y
       if (Math.abs(dx) > m.pickRadius || Math.abs(dy) > m.pickRadius) continue
       const d = Math.hypot(dx, dy) / m.pickRadius
-      const rank = d + (m.site.kind === 'node' ? 0.18 : 0)
+      const rank = d + (m.site.kind === 'node' && d > 0.15 ? 0.18 : 0)
       if (d <= 1 && rank < best) {
         best = rank
         closest = m.site
       }
+    }
+    if (best > 0.25) {
+      const label = this.placedLabels.find(b => b.site && (!clusterOnly || b.site.kind === 'cluster') &&
+        x >= b.x + 3 && x <= b.right - 3 && y >= b.y + 2 && y <= b.bottom - 2)
+      if (label) return label.site
     }
     return closest
   }
@@ -443,6 +473,7 @@ export class CortexPainter {
     const breathing = state.motion ? this.amplitude : 0
     const phase = state.time * 0.0014
     const ringReveal = clamp((camera.zoom - 1.65) / 0.26, 0, 1)
+    let visibleNodeWeight = 0
     for (const m of this.scene.sites) {
       const s = m.site
       T.project(
@@ -451,32 +482,56 @@ export class CortexPainter {
         m.p,
       )
       if (s.kind === 'node') {
+        if (m.p.x >= 0 && m.p.x <= w && m.p.y >= 0 && m.p.y <= h)
+          visibleNodeWeight += Math.min(1, m.opacity)
         m.radius = s.personal
-          ? clamp(2.65 * m.p.scale, 2.35, 2.95)
-          : m.accent || m.cited || m.winning
-            ? 2
-            : 1.1 + 0.9 * ringReveal
+          ? clamp(1.9 * m.p.scale, 1.65, 2.15)
+          : m.accent || m.cited || m.winning || m.featured
+            ? 1.65
+            : 0.88 + 0.68 * ringReveal
       } else if (state.view === 'top')
-        m.radius = s.kind === 'insight' ? 4.8 : s.level === 1 ? 5.2 : 3.8
-      else m.radius = s.kind === 'insight' ? 4.5 : s.level === 1 ? 4.4 : 3.4
-      if (w < 540 && !m.accent && !m.cited)
+        m.radius = s.kind === 'insight' ? 3.45 : s.level === 1 ? 3.8 : 2.7
+      else m.radius = s.kind === 'insight' ? 3.2 : s.level === 1 ? 3.25 : 2.45
+      if (w < 540 && !m.accent && !m.cited && !m.featured)
         m.radius *= s.kind === 'node' ? 0.76 : 0.87
     }
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.globalAlpha = 1
     ctx.clearRect(0, 0, w, h)
-    if (!layout.sites.length) this.drawResting(T)
-    this.drawFibers(T, this.scene)
-    this.drawSites(this.scene, w, h, state, ringReveal)
+    if (!layout.sites.length) this.drawResting(T, state.view)
+    this.drawFibers(T, this.scene, state.view)
+    // Estimate the occupied screen area so zooming into a sparse patch restores its light.
+    const graphArea = Math.max(1, Math.min(w * h, 4 * T.size * T.size))
+    const nodeBrightness = Math.max(
+      0.55,
+      1 / Math.sqrt(1 + (180 * visibleNodeWeight) / graphArea),
+    )
+    this.drawSites(this.scene, w, h, state, ringReveal, nodeBrightness)
     if (state.motion) this.dynamics(T, this.scene, state)
     this.placedLabels.length = 0
+    if (w >= 420 && state.view === 'top') {
+      ctx.font = '11px ' + fontStack
+      ctx.fillStyle = '#8b98a7'
+      ctx.globalAlpha = 0.68
+      ctx.textBaseline = 'top'
+      const labels = ['左脑 · 理工与科研', '右脑 · 商业与人文']
+      if (T.ca < -0.01) labels.reverse()
+      labels.forEach((label, i) => {
+        const width = ctx.measureText(label).width
+        const x = i ? w - 24 - width : 24
+        ctx.textAlign = 'left'
+        ctx.fillText(label, x, 16)
+        this.placedLabels.push({ x: x - 4, y: 12, right: x + width + 4, bottom: 33 })
+      })
+    }
+    const reservedLabels = this.placedLabels.length
     this.drawCitations(T, this.scene, state)
     if (!layout.sites.length) {
       for (const { domain, anchor } of resting.anchors) {
         const p = T.project(anchor)
-        if (state.view === 'top' || p.z > 0.05) {
+        if (state.view === 'top' || frontVisible(domain.locus, p.z, state.view, 0.05)) {
           ctx.globalAlpha = 0.96
-          this.star(p.x, p.y, 31 * p.scale, domain.color)
+          this.star(p.x, p.y, 24 * p.scale, domain.color)
           this.label(
             domain.region,
             domain.name,
@@ -492,18 +547,18 @@ export class CortexPainter {
           )
         }
       }
-    } else this.graphLabels(this.scene, state, camera.zoom, w, h)
+    } else this.graphLabels(this.scene, state, camera.zoom, w, h, reservedLabels)
     ctx.globalAlpha = 1
   }
 
-  private drawResting(T: View) {
+  private drawResting(T: View, view?: BrainView) {
     const ctx = this.ctx
     for (const tract of resting.tracts) {
       const [a, b, c, d] = tract.controls.map((p) => T.project(p))
       ctx.strokeStyle = gradient(ctx, a, d, ...tract.colors)
       ctx.globalAlpha =
-        (tract.callosal ? 0.5 : 0.66) * ((a.z + d.z) / 2 < -0.12 ? 0.44 : 1)
-      ctx.lineWidth = tract.callosal ? 1.48 : 1.18
+        (tract.callosal ? 0.5 : 0.66) * (frontVisible(tract.locus, (a.z + d.z) / 2, view) ? 1 : 0.44)
+      ctx.lineWidth = tract.callosal ? 1.02 : 0.85
       ctx.beginPath()
       ctx.moveTo(a.x, a.y)
       ctx.bezierCurveTo(b.x, b.y, c.x, c.y, d.x, d.y)
@@ -511,12 +566,12 @@ export class CortexPainter {
     }
     for (const nucleus of resting.nuclei) {
       const p = T.project(nucleus.p)
-      ctx.globalAlpha = p.z < -0.12 ? 0.43 : 0.85
-      this.star(p.x, p.y, nucleus.radius * 9 * p.scale, nucleus.color)
+      ctx.globalAlpha = frontVisible(nucleus.locus, p.z, view) ? 0.85 : 0.43
+      this.star(p.x, p.y, nucleus.radius * 7.2 * p.scale, nucleus.color)
     }
   }
 
-  private drawFibers(T: View, scene: Scene) {
+  private drawFibers(T: View, scene: Scene, view?: BrainView) {
     const ctx = this.ctx
     ctx.lineCap = 'round'
     for (const stem of scene.stems.values()) {
@@ -525,9 +580,9 @@ export class CortexPainter {
       const c = T.project(stem.controls[2], 1, stem.c)
       ctx.strokeStyle = stem.color
       ctx.globalAlpha =
-        (stem.focused ? 0.88 : a.z >= -0.1 ? 0.58 : 0.29) *
+        (stem.focused ? 0.88 : frontVisible(stem.locus, a.z, view, -0.1) ? 0.58 : 0.29) *
         (stem.visible ? 1 : 0.1)
-      ctx.lineWidth = stem.focused ? 1.8 : 1.25
+      ctx.lineWidth = stem.focused ? 1.1 : 0.86
       ctx.beginPath()
       ctx.moveTo(a.x, a.y)
       ctx.bezierCurveTo(b.x, b.y, c.x, c.y, stem.end.x, stem.end.y)
@@ -545,7 +600,7 @@ export class CortexPainter {
         ctx.lineWidth = ink.width * (front ? 1 : 0.86)
         ctx.beginPath()
         for (const f of group) {
-          if ((f.from.p.z + f.to.p.z) / 2 >= -0.1 !== front) continue
+          if (frontVisible(f.from.site.locus ?? f.to.site.locus, (f.from.p.z + f.to.p.z) / 2, view, -0.1) !== front) continue
           const b = T.project(f.fiber.controls[1], 1, f.c1),
             c = T.project(f.fiber.controls[2], 1, f.c2)
           ctx.moveTo(f.from.p.x, f.from.p.y)
@@ -565,9 +620,10 @@ export class CortexPainter {
         fiber.insight?.kind === 'bridge'
           ? gradient(ctx, a, d, from.color, to.color)
           : f.color
-      ctx.lineWidth = f.winner ? 2.6 : 1.22
+      ctx.lineWidth = f.winner ? 1.28 : f.featured ? 1 : 0.78
       ctx.globalAlpha =
-        (f.winner ? 0.96 : f.chosen ? 0.44 : 0.34) * (f.visible ? 1 : 0.12)
+        (f.winner ? 0.93 : f.featured ? 0.85 : f.chosen ? 0.5 : 0.4) *
+        (f.visible ? 1 : 0.12)
       ctx.beginPath()
       ctx.moveTo(a.x, a.y)
       arc[0] = a
@@ -577,7 +633,7 @@ export class CortexPainter {
         ctx.lineTo(p.x, p.y)
       }
       ctx.lineTo(d.x, d.y)
-      strokeLight(ctx)
+      ctx.stroke()
     }
   }
 
@@ -587,15 +643,17 @@ export class CortexPainter {
     h: number,
     state: VisibleState,
     reveal: number,
+    nodeBrightness: number,
   ) {
     const ctx = this.ctx
     for (const front of [false, true]) {
       for (const group of scene.dots.values()) {
-        const { opacity, color, site } = group[0]
+        const { color, site } = group[0]
+        const opacity = group[0].opacity * nodeBrightness
         ctx.beginPath()
         for (const { p, radius } of group) {
           if (
-            p.z >= -0.12 !== front ||
+            frontVisible(site.locus, p.z, state.view) !== front ||
             p.x < -4 ||
             p.x > w + 4 ||
             p.y < -4 ||
@@ -607,10 +665,10 @@ export class CortexPainter {
         if (site.personal) {
           ctx.globalAlpha = Math.min(
             1,
-            (front || state.view === 'top' ? 0.88 : 0.25) * opacity,
+            (front || (state.view === 'top' && !site.locus) ? 0.88 : 0.25) * opacity,
           )
           ctx.strokeStyle = color
-          ctx.lineWidth = 1.05
+          ctx.lineWidth = 0.78
           ctx.fillStyle = '#EEF7FF'
           ctx.fill()
           ctx.stroke()
@@ -627,7 +685,7 @@ export class CortexPainter {
             )
             ctx.fillStyle = '#0B111E'
             ctx.fill()
-            ctx.lineWidth = 0.85
+            ctx.lineWidth = 0.7
             ctx.strokeStyle = color
             ctx.stroke()
           }
@@ -635,25 +693,36 @@ export class CortexPainter {
       }
     }
     const hubs = scene.hubs
-    hubs.sort((a, b) => Number(a.accent) - Number(b.accent) || a.p.z - b.p.z)
+    hubs.sort(
+      (a, b) =>
+        Number(a.accent) - Number(b.accent) ||
+        Number(a.featured || a.cited) - Number(b.featured || b.cited) ||
+        a.p.z - b.p.z,
+    )
     for (const m of hubs) {
       const { site, p, radius, color } = m
-      const opacity = Math.min(
-        1,
-        (m.accent ||
-        m.cited ||
-        p.z >= -0.12 ||
-        (state.view === 'top' && (site.kind !== 'node' || site.personal))
-          ? 0.95
-          : 0.45) * m.opacity,
-      )
-      if (site.kind === 'cluster' || (site.kind === 'insight' && m.selected)) {
+      const focused = m.accent || m.cited || m.winning
+      const brightness = focused
+        ? 1
+        : Math.max(nodeBrightness, m.featured ? 0.84 : 0)
+      const front =
+        focused ||
+        m.featured ||
+        frontVisible(site.locus, p.z, state.view) ||
+        (state.view === 'top' && !site.locus && (site.kind !== 'node' || site.personal))
+      const opacity = Math.min(1, (front ? 0.95 : 0.45) * m.opacity * brightness)
+      if (
+        site.kind === 'cluster' ||
+        (site.kind === 'insight' && (m.selected || m.featured))
+      ) {
         const wave =
           site.insight && state.motion
             ? 0.7 * Math.sin(state.time * 0.0017) + (state.boost ?? 0)
             : 0
         ctx.globalAlpha = opacity
-        this.star(p.x, p.y, radius * (m.accent ? 10 : 7.8) + wave, color)
+        const spread = m.accent ? 7.5 : site.kind === 'insight' ? 4.8 : 6.4
+        const glowSize = radius * spread * Math.sqrt(brightness) + wave
+        this.star(p.x, p.y, glowSize, color)
       }
       const community = site.kind === 'node' && !site.personal
       ctx.globalAlpha = opacity
@@ -666,7 +735,7 @@ export class CortexPainter {
           : color
       ctx.fill()
       ctx.strokeStyle = color
-      ctx.lineWidth = site.kind === 'node' ? 1.2 : 0.9
+      ctx.lineWidth = site.kind === 'node' ? 0.85 : 0.72
       ctx.stroke()
       if (site.kind === 'insight') {
         ctx.beginPath()
@@ -676,8 +745,8 @@ export class CortexPainter {
           ctx.lineTo(p.x + 2.4, p.y - 1.8)
           ctx.stroke()
         } else {
-          circle(ctx, p.x, p.y, 1.1)
-          ctx.fillStyle = '#FFFFFF'
+          circle(ctx, p.x, p.y, 0.83)
+          ctx.fillStyle = '#F5F2F2'
           ctx.fill()
         }
       }
@@ -697,33 +766,73 @@ export class CortexPainter {
       boost = 0,
     ) => {
       const length = Math.hypot(dx, dy) || 1
-      const tail = (3.2 + boost * 2) / length
+      const tail = (2.9 + boost) / length
       ctx.strokeStyle = ctx.fillStyle = color
-      ctx.globalAlpha = opacity * 0.46
-      ctx.lineWidth = 1.65
+      ctx.globalAlpha = opacity * 0.42
+      ctx.lineWidth = 0.9
       ctx.beginPath()
       ctx.moveTo(x - dx * tail, y - dy * tail)
       ctx.lineTo(x, y)
       ctx.stroke()
-      ctx.globalAlpha = opacity * 0.18
+      ctx.globalAlpha = opacity * 0.13
       ctx.beginPath()
-      circle(ctx, x, y, 2.6 + boost)
+      circle(ctx, x, y, 1.9 + boost * 0.5)
       ctx.fill()
       ctx.globalAlpha = opacity
       ctx.beginPath()
-      circle(ctx, x, y, 1.2 + boost)
+      circle(ctx, x, y, 0.85 + boost * 0.5)
       ctx.fill()
     }
-    for (let i = 0; i < 5; i++) {
-      let t = (time / (5400 + i * 211) + i * 0.618) % 1
+    const alongCurve = (
+      a: Projection, b: Projection, c: Projection, d: Projection,
+      t: number, color: string, opacity: number, boost = 0,
+    ) => {
+      const s = 1 - t
+      const x =
+        s * s * s * a.x +
+        3 * s * s * t * b.x +
+        3 * s * t * t * c.x +
+        t * t * t * d.x
+      const y =
+        s * s * s * a.y +
+        3 * s * s * t * b.y +
+        3 * s * t * t * c.y +
+        t * t * t * d.y
+      const dx =
+        s * s * (b.x - a.x) + 2 * s * t * (c.x - b.x) + t * t * (d.x - c.x)
+      const dy =
+        s * s * (b.y - a.y) + 2 * s * t * (c.y - b.y) + t * t * (d.y - c.y)
+      comet(x, y, dx, dy, color, opacity, boost)
+    }
+    const projections = this.layout?.sites.length ? scene.projections : resting.projections
+    for (const [i, tract] of projections.entries()) {
+      const t = (time / 10400 + i * 0.51) % 1.45
+      if (t >= 1) continue
+      const opacity = 0.78 * Math.sin(Math.PI * t)
+      if ('fiber' in tract) {
+        alongCurve(tract.from.p, tract.c1, tract.c2, tract.to.p, t, tract.color, opacity)
+      } else {
+        const [a, b, c, d] = tract.controls.map(p => T.project(p))
+        alongCurve(a, b, c, d, t, tract.colors[0], opacity)
+      }
+    }
+    const categoryLens = state.lens !== 'all'
+    const count = categoryLens ? Math.min(5, scene.insightFibers.length) : 5
+    for (let i = 0; i < count; i++) {
+      const travel = time / (6800 + i * 211) + i * 0.618
+      let t = travel % 1
       const fade = Math.min(1, t * 12, (1 - t) * 12)
-      const pool =
-        i < 2 && scene.chosenFibers.length
+      const pool = categoryLens
+        ? scene.insightFibers
+        : i < 2 && scene.chosenFibers.length
           ? scene.chosenFibers
           : i < 4 && scene.bridges.length
             ? scene.bridges
             : scene.pulseFibers
-      const fiber = pool[Math.floor(((i * 0.618) % 1) * pool.length)]
+      const index = categoryLens
+        ? (Math.floor((i * pool.length) / count) + Math.floor(travel)) % pool.length
+        : Math.floor(((i * 0.618) % 1) * pool.length)
+      const fiber = pool[index]
       if (fiber?.arc) {
         const progress = t * (fiber.arc.length - 1),
           k = Math.floor(progress)
@@ -773,22 +882,7 @@ export class CortexPainter {
         ;[a, b, c, d] = tract.controls.map((p) => T.project(p))
         color = tract.colors[t < 0.5 ? 0 : 1]
       }
-      const s = 1 - t
-      const x =
-        s * s * s * a.x +
-        3 * s * s * t * b.x +
-        3 * s * t * t * c.x +
-        t * t * t * d.x
-      const y =
-        s * s * s * a.y +
-        3 * s * s * t * b.y +
-        3 * s * t * t * c.y +
-        t * t * t * d.y
-      const dx =
-        s * s * (b.x - a.x) + 2 * s * t * (c.x - b.x) + t * t * (d.x - c.x)
-      const dy =
-        s * s * (b.y - a.y) + 2 * s * t * (c.y - b.y) + t * t * (d.y - c.y)
-      comet(x, y, dx, dy, color, fade * 0.9, fiber?.winner ? state.boost : 0)
+      alongCurve(a, b, c, d, t, color, fade * 0.9, fiber?.winner ? state.boost : 0)
     }
   }
 
@@ -895,6 +989,7 @@ export class CortexPainter {
     zoom: number,
     w: number,
     h: number,
+    reservedLabels: number,
   ) {
     const top = state.view === 'top'
     const overview = zoom < 1.3,
@@ -905,13 +1000,16 @@ export class CortexPainter {
       const { site, p } = m
       if (p.x < 0 || p.x > w || p.y < 0 || p.y > h) continue
       if (!m.lit) continue
-      if (!m.accent && (!m.visible || (!top && p.z <= -0.12))) continue
+      if (!m.accent && (!m.visible || (!top && !frontVisible(site.locus, p.z, state.view)))) continue
       const focal = m.accent || (site.kind === 'insight' && !overview)
       let rank: number,
         size: number,
         alpha = 1
       if (m.rank) {
         rank = 130 - m.rank * 0.3
+        size = 12.5
+      } else if (m.featured && !m.accent && site.kind === 'insight') {
+        rank = 93
         size = 12.5
       } else if (top && site.kind === 'cluster' && site.level === 1) {
         rank = 120
@@ -931,12 +1029,9 @@ export class CortexPainter {
         size = 12.5
         if (!m.accent) alpha = clamp((zoom - 1.3) / 0.3, 0, 0.9)
       } else if (site.kind === 'cluster') {
-        rank = site.level === 1 ? 82 : deep ? 34 : 52
+        rank = site.level === 1 ? (site.locus === 'brainstem' ? 90 : 82) : deep ? 34 : 52
         size = site.level === 1 ? 13 : 11.2
-        alpha =
-          site.level === 1 || overview
-            ? 0.96
-            : clamp((zoom - 1.18) / 0.28, 0, 0.95)
+        alpha = site.level === 1 ? 0.96 : clamp((zoom - 1.24) / 0.28, 0, 0.95)
       } else if (site.kind === 'node' && !overview && (deep || site.personal)) {
         rank = (site.personal ? 46 : 30) + (m.cited ? 10 : 0)
         size = 10.5
@@ -952,18 +1047,18 @@ export class CortexPainter {
     candidates.sort((a, b) => b.rank - a.rank)
     let answers = 0,
       contextLabels = 0
-    const overviewLimit = w < 540 ? (top ? 9 : 4) : top ? 28 : 8
+    const overviewLimit = w < 540 ? (top ? 7 : 4) : 10
     const contextLimit = top
       ? overviewLimit
       : Math.round(clamp(overviewLimit + (zoom - 1.3) * 10, overviewLimit, 18))
     const answerLimit = deep
-      ? Math.round(clamp(36 + (zoom - 1.65) * 12, 36, 52))
+      ? Math.round(clamp(28 + (zoom - 1.65) * 12, 28, 44))
       : Math.round(clamp((zoom - 1.3) / 0.35, 0, 1) * 16)
     for (const { m, size, alpha } of candidates) {
       if (
         !m.accent &&
         ((overview &&
-          this.placedLabels.length - scene.citations.length >= overviewLimit) ||
+          this.placedLabels.length - scene.citations.length - reservedLabels >= overviewLimit) ||
           (m.site.kind !== 'node' && contextLabels >= contextLimit) ||
           (m.site.kind === 'node' && answers >= answerLimit))
       )
@@ -982,6 +1077,7 @@ export class CortexPainter {
           top || !!m.rank,
           m.site.level === 1 || !!m.rank,
           !!m.rank,
+          m.site,
         ) &&
         !m.accent
       ) {
@@ -1004,15 +1100,10 @@ export class CortexPainter {
     top: boolean,
     domain: boolean,
     citation = false,
+    site?: Site,
   ) {
     const ctx = this.ctx
-    const weight = overview
-      ? 550
-      : size >= 12.5
-        ? 600
-        : size === 11.2
-          ? 500
-          : 450
+    const weight = citation || size >= 12.5 ? 500 : 400
     const font = weight + ' ' + size + 'px ' + fontStack
     const key = weight + '|' + size + '|' + text
     let width = this.textWidths.get(key)
@@ -1021,9 +1112,9 @@ export class CortexPainter {
       width = ctx.measureText(text).width
       this.textWidths.set(key, width)
     }
-    const gap = Math.max(5, radius + 4.5),
-      height = size + 2
-    const slots = citation ? 72 : top ? (domain ? 32 : 8) : 4
+    const gap = Math.max(6, radius + 5),
+      height = size + 3
+    const slots = citation ? 72 : top ? (domain ? 32 : 8) : domain ? 8 : 4
     const preferred = (this.lastAnchorById.get(id) ?? 0) % slots
     for (let i = -1; i < slots; i++) {
       if (i === preferred) continue
@@ -1040,6 +1131,7 @@ export class CortexPainter {
         padY = top ? 3 : overview ? 5 : 3
       if (citation) x = clamp(x, padX + 3, w - padX - width - 3)
       const box = {
+        site,
         x: x - padX,
         y: y - padY,
         right: x + width + padX,
@@ -1063,17 +1155,16 @@ export class CortexPainter {
       ctx.textAlign = 'left'
       ctx.textBaseline = 'top'
       ctx.lineJoin = 'round'
-      ctx.lineWidth = 3.2
+      ctx.lineWidth = domain ? 3.1 : 2.55
       ctx.globalAlpha = alpha
-      ctx.strokeStyle = 'rgba(3, 5, 9, 0.96)'
+      ctx.strokeStyle = 'rgba(6, 9, 14, 0.92)'
       ctx.strokeText(text, x, y)
-      ctx.fillStyle = overview
-        ? '#E1EDFF'
-        : size >= 12.5
-          ? '#F3F8FF'
-          : size === 11.2
-            ? '#D4E1F3'
-            : '#B4C7DE'
+      ctx.fillStyle =
+        domain ? '#ECF2F8' : citation || size >= 12.5
+          ? '#DCE3E9'
+          : overview || size === 11.2
+            ? '#B9C5CF'
+            : '#A4B3C0'
       ctx.fillText(text, x, y)
       return true
     }

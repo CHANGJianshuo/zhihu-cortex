@@ -1,5 +1,34 @@
 import type { Source } from './types'
-export const domains = [
+export type Locus = 'cerebrum' | 'brainstem' | 'cerebellum'
+export interface Domain {
+  region: string
+  name: string
+  color: string
+  side: Source['side']
+  locus?: Locus
+  u: number
+  v: number
+}
+export const brainstemDomain = {
+  region: '经验与观察',
+  name: '日常与生活经验',
+  color: '#5CE1E6',
+  side: 'right',
+  locus: 'brainstem',
+  u: 0,
+  v: 0.5,
+} as const
+export const cerebellumDomain = {
+  region: '实操与技艺',
+  name: '实操与方法沉淀',
+  color: '#6EE7B7',
+  side: 'left',
+  locus: 'cerebellum',
+  u: -0.35,
+  v: 0.55,
+} as const
+
+export const domains: readonly Domain[] = [
   {
     region: '模型与学习',
     name: 'AI 与大模型',
@@ -72,7 +101,9 @@ export const domains = [
     u: 0.08,
     v: 0.76,
   },
-] as const
+  brainstemDomain,
+  cerebellumDomain,
+]
 export function domainOf(region?: string) {
   return domains.find((d) => d.region === region)
 }

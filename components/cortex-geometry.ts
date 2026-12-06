@@ -36,16 +36,16 @@ export function transform(camera: Camera, width: number, height: number) {
     cb = cos(camera.pitch),
     sb = sin(camera.pitch)
   const verticalExtent = Math.hypot(
-    0.97 * cb,
+    1.09 * cb,
     sb * Math.hypot(1.43 * ca, 0.99 * sa),
   )
   const size =
     Math.min(
       width * 0.3,
-      (height * (width < 540 ? 0.425 : 0.36)) / verticalExtent,
+      (height * (width < 540 ? 0.395 : 0.36)) / verticalExtent,
     ) * camera.zoom
   const centerX = width * 0.5,
-    centerY = height * 0.5
+    centerY = height * 0.5 - 0.075 * cb * size
   const eyeDistance = 5.7
   const view = (p: Vec): Vec => {
     const across = ca * p[0] - sa * p[2],
@@ -74,6 +74,7 @@ export function corticalDomain(u: number, v: number, side: number) {
     distance = Infinity
   for (let i = 0; i < domains.length; i++) {
     const d = domains[i]
+    if (d.locus && d.locus !== 'cerebrum') continue
     if (side < 0 !== (d.side === 'left')) continue
     const delta = (u - d.u) ** 2 + 2 * (v - d.v) ** 2
     if (delta < distance) {
