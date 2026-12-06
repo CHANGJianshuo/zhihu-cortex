@@ -230,7 +230,7 @@ export async function POST(req: NextRequest, { params }: Context) {
         })
       const anchorIds: string[] = Array.isArray(body.anchorIds)
         ? body.anchorIds.slice(0, 8).map((id: unknown) => field(id, 256)).filter(Boolean) : []
-      return json(await ask(s.user.uid, s.token, question, field(body.focusId, 256), history, anchorIds))
+      return json(await ask(s.user.uid, s.token, question, field(body.focusId, 256), history, anchorIds, field(body.topic, 256)))
     }
     if (route === 'build') {
       return eventStream(async (send) => {

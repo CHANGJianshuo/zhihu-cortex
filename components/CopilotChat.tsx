@@ -1,6 +1,6 @@
 'use client'
 
-import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { advisorSources, previewCitations } from '../lib/qa-retrieval'
 import type { ChatAnswer, ChatTurn, Graph } from '../lib/types'
 
@@ -131,7 +131,7 @@ export function useCollectionChat(uid: string | undefined) {
     overlay.current++
     show(turn.result.citations, turn.key, id)
   }
-  function preview(graph: Graph, q: string, focusId?: string) {
+  function preview(graph: Graph, q: string, focusId?: string, anchorIds?: string[], topic?: string) {
     if (request.current || !uid) return
     if (!q.trim()) {
       if (turnKey === undefined) clear()
@@ -140,13 +140,14 @@ export function useCollectionChat(uid: string | undefined) {
     const previous = recentHistory(turns)
       .map((t) => t.question)
       .join(' ')
-    show(previewCitations(advisorSources(graph, q, focusId, previous)))
+    show(previewCitations(advisorSources(graph, q, focusId, previous, anchorIds, topic)))
   }
   async function askQuestion(
     graph: Graph,
     question: string,
     focusId?: string,
     anchorIds: string[] = [],
+    topic?: string,
   ) {
     const q = question.trim()
     if (!uid || memory.owner !== uid || !q || request.current) return
@@ -164,6 +165,7 @@ export function useCollectionChat(uid: string | undefined) {
       focusId,
       history.map((t) => t.question).join(' '),
       anchorIds,
+      topic,
     )
     show(previewCitations(candidates), key)
     setPending(true)
@@ -173,7 +175,7 @@ export function useCollectionChat(uid: string | undefined) {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
-        body: JSON.stringify({ question: q, focusId, anchorIds, history }),
+        body: JSON.stringify({ question: q, focusId, anchorIds, topic, history }),
       })
       const {
         graph: updated,
@@ -244,7 +246,7 @@ export type CollectionChat = ReturnType<typeof useCollectionChat>
 
 export default function CopilotChat({
   chat,
-  avatar,
+  contextLabel,
   prompts,
   onAsk,
   onFocus,
@@ -253,7 +255,7 @@ export default function CopilotChat({
   greeting,
 }: {
   chat: CollectionChat
-  avatar: ReactNode
+  contextLabel: string
   prompts: string[]
   enabled: boolean
   greeting: string
@@ -297,10 +299,6 @@ export default function CopilotChat({
       )
     })
   }
-  const followUps = chat.turns.at(-1)?.result?.followUps.slice(0, 2) ?? []
-  const suggestions = [...new Set([...followUps, ...prompts])]
-    .filter((q) => q !== chat.turns.at(-1)?.question)
-    .slice(0, 3)
   return (
     <div className="copilot">
       <div className="chat-messages" ref={messages}>
@@ -309,20 +307,20 @@ export default function CopilotChat({
           <article className="bot-turn" key={t.key}>
             <p className="bot-question">{t.question}</p>
             <div className="bot-reply">
-              <span className="bot-mini">{avatar}</span>
+              <img className="bot-mini" src="/kanshan-2d-avatar.png" alt="" draggable={false} />
               <div>
                 {t.result ? (
                   <>
                     <p className="chat-answer">{linked(t.result.answer, t)}</p>
                     {t.result.keyTakeaways.length > 0 && (
                       <ul>
-                        {t.result.keyTakeaways.slice(0, 2).map((s, i) => (
+                        {t.result.keyTakeaways.slice(0, 3).map((s, i) => (
                           <li key={i}>{linked(s, t)}</li>
                         ))}
                       </ul>
                     )}
-                    <details className="bot-citations">
-                      <summary>引用了 {t.result.citations.length} 篇原帖</summary>
+                    {t.result.citations.length > 0 && <details className="bot-citations">
+                      <summary>相关参考回答（{t.result.citations.length}）</summary>
                       {t.result.citations.map((c) => (
                         <div key={c.id}>
                           <button
@@ -333,14 +331,14 @@ export default function CopilotChat({
                             [{c.rank}] {c.title}
                           </button>
                           <small>
-                            {c.origin === 'personal' ? '★ 收藏' : '补充'} ·{' '}
+                            {c.origin === 'personal' ? '★ 我的收藏' : '知乎全站'} ·{' '}
                             <a href={c.url} target="_blank" rel="noreferrer">
                               原帖 ↗
                             </a>
                           </small>
                         </div>
                       ))}
-                    </details>
+                    </details>}
                   </>
                 ) : t.error ? (
                   <p role="alert">
@@ -356,17 +354,24 @@ export default function CopilotChat({
             </div>
           </article>
         ))}
-        {enabled && (
-          <div className="bot-prompts">
-            {suggestions.map((q) => (
-              <button key={q} disabled={chat.pending} onClick={() => submit(q)}>
-                {q}
-              </button>
+        {enabled && chat.turns.at(-1)?.result && (
+          <div className="bot-followups">
+            {chat.turns.at(-1)?.result?.followUps.slice(0, 2).map(q => (
+              <button key={q} disabled={chat.pending} onClick={() => submit(q)}>{q}</button>
             ))}
           </div>
         )}
         {chat.storageNote && <small role="status">{chat.storageNote}</small>}
       </div>
+      {prompts.length > 0 && (
+        <section className="bot-prompts" aria-label="推荐提问">
+          <span className="bot-context" title={contextLabel}>当前围绕：{contextLabel}</span>
+          <strong>推荐提问</strong>
+          {prompts.map((q) => (
+            <button key={q} disabled={!enabled || chat.pending} onClick={() => submit(q)}>{q}</button>
+          ))}
+        </section>
+      )}
       <footer className="chat-footer">
         <form
           className="chat-compose"

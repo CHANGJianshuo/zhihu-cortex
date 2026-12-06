@@ -3,30 +3,34 @@
 import { useEffect, useRef, useState, type PointerEvent as ReactPointer } from 'react'
 import CopilotChat, { type CollectionChat } from './CopilotChat'
 import { Icon } from './Icon'
+import KanshanButton from './KanshanButton'
 import type { ChatTurn } from '../lib/types'
 
 type Point = { x: number; y: number }
 type Viewport = { width: number; height: number }
 const positionKey = 'zhicortex_kanshan_pos'
-const buttonSize = 58,
+const buttonSize = { width: 64, height: 86 },
   margin = 12,
   gap = 10
 const clamp = (n: number, low: number, high: number) => Math.max(low, Math.min(n, high))
 
 export function clampAnchor(point: Point, view: Viewport): Point {
-  return { x: clamp(point.x, margin, view.width - 70), y: clamp(point.y, margin, view.height - 70) }
+  return {
+    x: clamp(point.x, margin, view.width - buttonSize.width - margin),
+    y: clamp(point.y, margin, view.height - buttonSize.height - margin),
+  }
 }
 
 export function placePopover(anchor: Point, view: Viewport, bubble = false) {
   const width = Math.min(bubble ? 240 : 376, view.width - 2 * margin)
   const height = Math.min(bubble ? 124 : 520, view.height * 0.72)
   const above = anchor.y - gap - margin
-  const below = view.height - margin - anchor.y - buttonSize - gap
-  const left = clamp(anchor.x + buttonSize - width, margin, view.width - width - margin)
+  const below = view.height - margin - anchor.y - buttonSize.height - gap
+  const left = clamp(anchor.x + buttonSize.width - width, margin, view.width - width - margin)
   if (above >= height) return { left, top: anchor.y - gap - height, width, height }
-  if (below >= height) return { left, top: anchor.y + buttonSize + gap, width, height }
+  if (below >= height) return { left, top: anchor.y + buttonSize.height + gap, width, height }
   const side =
-    anchor.x >= width + gap + margin ? anchor.x - gap - width : anchor.x + buttonSize + gap
+    anchor.x >= width + gap + margin ? anchor.x - gap - width : anchor.x + buttonSize.width + gap
   if (side + width <= view.width - margin) {
     return {
       left: side,
@@ -38,7 +42,7 @@ export function placePopover(anchor: Point, view: Viewport, bubble = false) {
   const available = Math.max(1, above, below)
   return {
     left,
-    top: above >= below ? margin : anchor.y + buttonSize + gap,
+    top: above >= below ? margin : anchor.y + buttonSize.height + gap,
     width,
     height: Math.min(height, available),
   }
@@ -48,6 +52,7 @@ export type BotContext = {
   kind: 'guest' | 'waiting' | 'overview' | 'node' | 'insight' | 'period' | 'post' | 'lens'
   label: string
   personal: number
+  anchorIds?: string[]
   id?: string
 }
 export function guideFor({ kind, label, personal }: BotContext) {
@@ -55,15 +60,13 @@ export function guideFor({ kind, label, personal }: BotContext) {
     case 'guest':
       return {
         tip: '嗨，我是 MindScope 的刘看山！连接知乎后，我可以帮你盘点收藏夹里的干货～',
-        action: '连接知乎',
         prompts: [],
       }
     case 'waiting':
-      return { tip: '收藏同步完成后，我就能带你回看原帖啦。', action: '查看助手', prompts: [] }
+      return { tip: '收藏同步完成后，我就能带你回看原帖啦。', prompts: [] }
     case 'overview':
       return {
         tip: '我已经读完你的 ' + personal + ' 篇收藏啦！点我随时提问，我会在脑图上帮你点亮答案～',
-        action: '总结我收藏最多的领域重点',
         prompts: [
           '总结我在「' + label + '」收藏的重点',
           '这些收藏里有哪些相反的观点？',
@@ -73,47 +76,42 @@ export function guideFor({ kind, label, personal }: BotContext) {
     case 'node':
       return {
         tip: '正在看「' + label + '」？我可以帮你找出这个话题里的核心经验。',
-        action: '看看这个节点的经验',
         prompts: [
-          '我在「' + label + '」收藏了哪些核心经验？',
-          '哪些做法值得先试？',
-          '这些建议有哪些适用条件？',
+          `梳理我在「${label}」的收藏重点与知乎高赞共识`,
+          `「${label}」里大家分歧最大的问题是什么？`,
+          `围绕「${label}」有哪些实用的行动建议？`,
         ],
       }
     case 'insight':
       return {
         tip: '正在对照「' + label + '」？点我结合你的收藏梳理依据和分歧。',
-        action: '让看山结合收藏分析',
         prompts: [
-          '结合我的收藏，分析「' + label + '」的依据与适用边界。',
-          '两篇原帖在哪些前提上不同？',
-          '哪条建议更适合先验证？',
+          `结合我的收藏和知乎回答，「${label}」该怎么权衡？`,
+          '最近知乎上对这个问题有哪些新讨论或补充视角？',
+          '这两种观点各自成立的前提和容易踩的坑是什么？',
         ],
       }
     case 'period':
       return {
         tip: '想串联看看 ' + label + ' 你关注的重点吗？点我试试。',
-        action: '回顾这段时间',
         prompts: [
-          '串联一下 ' + label + ' 的原帖，哪些话题最值得回顾？',
-          '当时的哪些经验现在还适用？',
-          '这一时期有哪些值得再读的收藏？',
+          `串联回顾 ${label} 我关注的重点与知乎代表性观点`,
+          '当时收藏的这些经验放到现在有哪些新变化？',
+          '这一时期哪几篇回答最值得重读？',
         ],
       }
     case 'post':
       return {
         tip: '这篇回答值得记住什么？我可以结合你的其他收藏一起读。',
-        action: '结合收藏读原帖',
         prompts: [
-          '结合我的收藏，帮我读一读「' + label + '」。',
-          '原帖的建议有哪些前提？',
-          '我的收藏里有不同经验吗？',
+          `结合我的收藏和知乎其他回答，怎么评价「${label}」的观点？`,
+          '这篇回答里的建议有哪些适用前提或反例？',
+          '围绕这个话题，知乎上还有哪些值得看的近期讨论？',
         ],
       }
     case 'lens':
       return {
         tip: '在看「' + label + '」？我可以带你回到原帖比较证据。',
-        action: '一起看证据',
         prompts: [
           '结合收藏，梳理「' + label + '」里值得留意的观点。',
           '哪些说法需要核对时间？',
@@ -121,48 +119,6 @@ export function guideFor({ kind, label, personal }: BotContext) {
         ],
       }
   }
-}
-
-export function KanshanFox() {
-  return (
-    <svg viewBox="0 0 80 80" fill="none" role="img" aria-label="刘看山，戴蓝围巾的白色北极狐">
-      <path
-        d="M13 43C10 35 10 14 15 9c3-2 13 4 20 12 4-1 9-1 13 0C55 14 62 8 66 10c4 4 4 21 1 30 5 10 1 19-8 24-10 6-28 6-39 0C10 59 8 51 13 43Z"
-        fill="white"
-        stroke="#4A6FA5"
-        strokeWidth="2.3"
-        strokeLinejoin="round"
-      />
-      <path d="M16 30c-1-7-1-13 1-15 4 1 8 5 12 10m25 0c3-4 7-8 10-9 1 3 1 8-1 14" fill="#F8D4DE" />
-      <path
-        d="M12 48l-4 3 5 2m54-5 5 3-5 2"
-        stroke="#4A6FA5"
-        strokeWidth="2"
-        strokeLinecap="round"
-        strokeLinejoin="round"
-      />
-      <ellipse cx="23" cy="51" rx="6" ry="3" fill="#FECDD3" />
-      <ellipse cx="58" cy="51" rx="6" ry="3" fill="#FECDD3" />
-      <g fill="#1E293B">
-        <ellipse cx="28" cy="42" rx="3.7" ry="4.5" />
-        <ellipse cx="52" cy="42" rx="3.7" ry="4.5" />
-        <path d="M35.8 47.7c0-2.3 8.4-2.3 8.4 0 0 1.7-2.6 4.1-4.2 4.1s-4.2-2.4-4.2-4.1Z" />
-      </g>
-      <g fill="white">
-        <circle cx="29" cy="40.5" r="1.2" />
-        <circle cx="53" cy="40.5" r="1.2" />
-      </g>
-      <path
-        d="M40 51v2c-1 4-5 4-7 1m7-1c1 4 5 4 7 1"
-        stroke="#263650"
-        strokeWidth="1.8"
-        strokeLinecap="round"
-      />
-      <path d="M53 64c3 2 5 5 8 9l-7 1-3 4-7-12" fill="#1260D3" />
-      <path d="M19 61c12 7 29 8 42 0l-1 7c-10 7-28 7-40-1Z" fill="#1772F6" />
-      <path d="M24 65c6 3 13 4 20 4" stroke="#82B5FF" strokeWidth="1.8" strokeLinecap="round" />
-    </svg>
-  )
 }
 
 type Props = {
@@ -275,7 +231,6 @@ export default function KanshanBot({
       return
     }
     onOpen(true)
-    if (enabled) onAsk(guide.prompts[0])
   }
   return (
     <div
@@ -287,7 +242,7 @@ export default function KanshanBot({
       <button
         ref={badge}
         className="kanshan-badge"
-        aria-label="看山助手"
+        aria-label="问问看山"
         aria-expanded={open}
         style={pos ? { left: pos.x, top: pos.y, right: 'auto', bottom: 'auto' } : undefined}
         {...handlers}
@@ -296,14 +251,14 @@ export default function KanshanBot({
           ignoreClick.current = false
         }}
       >
-        <KanshanFox />
-        <i />
-        <span>看山助手</span>
+        <img className="kanshan-standing" src="/kanshan-2d-full.png" alt="" draggable={false}
+          style={{ transform: !pos || !view || pos.x > view.width * 0.5 ? 'scaleX(-1)' : 'scaleX(1)' }} />
+        <span>问问看山</span>
       </button>
       {open ? (
-        <section className="bot-window" aria-label="刘看山收藏助手" role="dialog" style={geometry}>
+        <section className="bot-window" aria-label="知乎智能助手刘看山" role="dialog" style={geometry}>
           <header className="bot-head" {...handlers}>
-            <KanshanFox />
+            <img src="/kanshan-2d-avatar.png" width={34} height={34} alt="" draggable={false} />
             <div>
               <strong>刘看山</strong>
               <small>记忆中 · {chat.turns.length} 轮</small>
@@ -324,10 +279,10 @@ export default function KanshanBot({
           )}
           <CopilotChat
             chat={chat}
-            avatar={<KanshanFox />}
+            contextLabel={context.label}
             prompts={guide.prompts}
             enabled={enabled}
-            greeting={enabled ? '我是刘看山。今天想一起翻翻哪段收藏？' : guide.tip}
+            greeting={enabled ? '我是刘看山。想聊聊你的收藏，还是看看知乎上的其他观点？' : guide.tip}
             onAsk={onAsk}
             onFocus={onFocus}
             onPreview={onPreview}
@@ -359,9 +314,11 @@ export default function KanshanBot({
               ×
             </button>
             <p>{guide.tip}</p>
-            <button className="tip-ask" onClick={quick}>
-              {guide.action} →
-            </button>
+            {guide.prompts.length ? (
+              <KanshanButton compact onClick={quick} />
+            ) : (
+              <button className="tip-ask" onClick={quick}>{context.kind === 'guest' ? '连接知乎' : '查看助手'}</button>
+            )}
           </aside>
         )
       )}

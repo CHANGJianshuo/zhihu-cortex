@@ -3,8 +3,7 @@
 import { useEffect, useMemo, useRef } from 'react'
 import type { Theme } from '../lib/domains'
 import type { Graph, BrainHighlight } from '../lib/types'
-import { CorticalLayer } from './anatomy/layer'
-import { clamp, transform, type Camera } from './cortex-geometry'
+import { clamp, type Camera } from './cortex-geometry'
 import {
   focusAngles,
   makeLayout,
@@ -43,18 +42,16 @@ const presets: Record<BrainView, Camera> = {
 }
 export default function Brain(props: BrainProps) {
   const element = useRef<HTMLCanvasElement>(null)
-  const anatomy = useRef<HTMLDivElement>(null)
   const layout = useMemo(() => props.layout ?? makeLayout(props.graph), [props.layout, props.graph])
   const state = useRef({ props, layout })
   state.current = { props, layout }
   useEffect(() => {
     const canvas = element.current
-    if (!canvas || !anatomy.current) return
+    if (!canvas) return
     const ctx = canvas.getContext('2d', {
       alpha: true,
     })
     if (!ctx) return
-    const cortex = new CorticalLayer(anatomy.current)
     const painter = new CortexPainter(ctx)
     const initial = presets[state.current.props.view] ?? presets.global
     const camera = { ...initial },
@@ -78,6 +75,7 @@ export default function Brain(props: BrainProps) {
       lastInteractionTime = 0,
       hoverSpeed = 1
     let cursor: { x: number; y: number } | null = null
+    let smoothYear = state.current.props.year ?? state.current.layout.maxYear + 1.2
     let energizedAt = -Infinity
     let old: BrainProps = { ...state.current.props, focusId: null, selectedId: null, activeHighlight: null },
       oldLayout = state.current.layout
@@ -104,6 +102,11 @@ export default function Brain(props: BrainProps) {
       const dt = clamp((time - tick) / 1000, 0, 0.06)
       tick = time
       const { props: p, layout: network } = state.current
+      const targetYear = p.year ?? network.maxYear + 1.2
+      if (oldLayout !== network) smoothYear = targetYear
+      smoothYear += (targetYear - smoothYear) * (motion ? 1 - Math.exp(-15 * dt) : 1)
+      if (Math.abs(targetYear - smoothYear) < 0.001) smoothYear = targetYear
+      const temporalCutoff = p.year == null && smoothYear === targetYear ? null : smoothYear
       const sceneChanged =
         oldLayout !== network || old.personalOnly !== p.personalOnly
       if (sceneChanged) {
@@ -174,18 +177,9 @@ export default function Brain(props: BrainProps) {
       camera.yaw += (target.yaw - camera.yaw) * ease
       camera.pitch += (target.pitch + bob - camera.pitch) * ease
       camera.zoom += (target.zoom - camera.zoom) * ease
-      cortex.draw(
-        transform(camera, w, h),
-        w,
-        h,
-        dpr,
-        network.sites.length > 0,
-        p.domainFilter ?? network.byId.get(p.selectedId ?? '')?.domain,
-        p.activeHighlight?.domains,
-        p.theme === 'dark',
-      )
       painter.draw(w, h, dpr, camera, network, {
         ...p,
+        temporalCutoff,
         view: p.view,
         hover,
         time,
@@ -316,7 +310,6 @@ export default function Brain(props: BrainProps) {
     canvas.addEventListener('wheel', wheel, { passive: false })
     canvas.addEventListener('keydown', keydown)
     return () => {
-      cortex.dispose()
       cancelAnimationFrame(raf)
       observer.disconnect()
       visibility.disconnect()
@@ -331,22 +324,19 @@ export default function Brain(props: BrainProps) {
     }
   }, [])
   return (
-    <>
-      <div className="brain-anatomy" ref={anatomy} aria-hidden="true" />
-      <canvas
-        ref={element}
-        tabIndex={0}
-        role="img"
-        aria-label="拖动旋转 · 滚轮缩放 · 点击星点或脑区查看原帖"
-        style={{
-          display: 'block',
-          width: '100%',
-          height: '100%',
-          position: 'relative',
-          cursor: 'grab',
-          touchAction: 'none',
-        }}
-      />
-    </>
+    <canvas
+      ref={element}
+      tabIndex={0}
+      role="img"
+      aria-label="拖动旋转 · 滚轮缩放 · 点击脑区、回答或星标查看详情"
+      style={{
+        display: 'block',
+        width: '100%',
+        height: '100%',
+        position: 'relative',
+        cursor: 'grab',
+        touchAction: 'none',
+      }}
+    />
   )
 }

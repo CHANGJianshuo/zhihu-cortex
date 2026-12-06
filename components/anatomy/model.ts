@@ -152,8 +152,8 @@ function settle(
   return { p: position, tangent }
 }
 
-export function placeOnGyrus(target: Vec, side: number, depth: number) {
-  const hit = settle(target, gyralCandidates(target, side), 0.14, 0.79)
+export function placeOnGyrus(target: Vec, side: number, depth: number, attraction = 0.48) {
+  const hit = settle(target, gyralCandidates(target, side), 0.14, attraction)
   hit.p[0] = side * pivot + (hit.p[0] - side * pivot) * depth
   hit.p[1] *= depth
   hit.p[2] *= depth
@@ -190,7 +190,7 @@ let posterior: ReturnType<typeof posteriorSegments> | undefined
 const posteriorGrid = new Int16Array(unpack(data.posteriorGrid.positions))
 
 // Bilinear interpolation of the registered left, right and stem surfaces in the bake.
-function posteriorPoint(part: number, latitude: number, longitude: number): Vec {
+export function posteriorPoint(part: number, latitude: number, longitude: number): Vec {
   const { rows, columns } = data.posteriorGrid
   const row = Math.max(0, Math.min(1, latitude)) * (rows - 1)
   const col = (longitude - Math.floor(longitude)) * columns
@@ -213,7 +213,7 @@ export function placeOnBrainstem(u: number, v: number, depth = 1) {
   const row = (1 - u) / 2
   const target = posteriorPoint(2, row, v)
   const opposite = posteriorPoint(2, row, v + 0.5)
-  const hit = settle(target, (posterior ??= posteriorSegments()).stem, Infinity, 0.78)
+  const hit = settle(target, (posterior ??= posteriorSegments()).stem, Infinity, 0.48)
   for (const k of [0, 2]) {
     const center = (target[k] + opposite[k]) / 2
     hit.p[k] = center + (hit.p[k] - center) * depth
@@ -225,7 +225,7 @@ export function placeOnCerebellum(u: number, v: number, side: number, depth = 1)
   const center: Vec = [side * 0.42, -0.56, -0.78]
   const target = posteriorPoint(side < 0 ? 0 : 1, (u + 1) / 2, 0.75 - v)
   const index = (posterior ??= posteriorSegments())
-  const hit = settle(target, side < 0 ? index.left : index.right, Infinity, 0.78)
+  const hit = settle(target, side < 0 ? index.left : index.right, Infinity, 0.48)
   for (let i = 0; i < 3; i++)
     hit.p[i] = center[i] + (hit.p[i] - center[i]) * depth
   return hit

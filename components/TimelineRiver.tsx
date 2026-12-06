@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef } from 'react'
+import KanshanButton from './KanshanButton'
 import type { Source } from '../lib/types'
 import { domainOf, domainColor, type Theme } from '../lib/domains'
 import { sourceTime, timelineBasis } from '../lib/insight-lens'
@@ -54,12 +55,16 @@ export function PeriodPanel({
   period,
   events,
   onPost,
+  onAskPost,
+  onAskPeriod,
   onLocate,
 }: {
   theme?: Theme
   period: Period
   events: DatedPost[]
   onPost: (id: string) => void
+  onAskPost: (s: Source) => void
+  onAskPeriod: () => void
   onLocate: (id: string) => void
 }) {
   const rows = events.filter(
@@ -92,18 +97,19 @@ export function PeriodPanel({
           </span>
         ))}
       </div>
-      {sorted.length > 0 && (
-        <button className="btn" onClick={() => onLocate(sorted[0][0])}>
-          在三维脑图中定位主要领域
-        </button>
-      )}
+      <div className="period-actions">
+        <KanshanButton period onClick={onAskPeriod} />
+        {sorted.length > 0 && (
+          <button className="btn" onClick={() => onLocate(sorted[0][0])}>
+            在三维脑图中定位主要领域
+          </button>
+        )}
+      </div>
       {rows.map(({ source: s, time }) => (
         <div className="period-post" key={s.id}>
           <time>{new Date(time * 1000).toISOString().slice(5, 10)}</time>
           <button onClick={() => onPost(s.id)}>{s.title}</button>
-          <button className="link-control" onClick={() => onLocate(s.id)}>
-            定位
-          </button>
+          <KanshanButton compact onClick={() => onAskPost(s)} />
         </div>
       ))}
     </section>

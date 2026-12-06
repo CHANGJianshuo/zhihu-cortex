@@ -5,14 +5,22 @@ import {
   domainOf,
   type Locus,
 } from '../lib/domains'
-import { sourceYear, timelineBasis } from '../lib/insight-lens'
+import { sourceTime, timelineBasis } from '../lib/insight-lens'
 import type { Graph, Insight, Source } from '../lib/types'
-import {
-  placeOnBrainstem,
-  placeOnCerebellum,
-  placeOnGyrus,
-} from './anatomy/model'
 import { surface, clamp, type Vec } from './cortex-geometry'
+import {
+  hubPosition,
+  distanceSq,
+  gabriel,
+  normalize,
+  projected,
+  quotas,
+  surfaceSlots,
+  territories,
+  topicSeeds,
+  type Chart,
+  type MeshEdge,
+} from './connectome-surface'
 
 export type TargetKind = 'node' | 'cluster' | 'insight'
 export type { Lens } from '../lib/insight-lens'
@@ -20,12 +28,17 @@ export interface Site {
   id: string
   kind: TargetKind
   p: Vec
+  normal: Vec
+  u?: number
+  v?: number
+  relay?: boolean
   label: string
   side: number
   locus?: Locus
   domain?: string
+  at?: number
   year?: number
-  phase?: number
+  votes?: number
   personal?: boolean
   level?: 1 | 2
   cluster?: Site
@@ -33,17 +46,15 @@ export interface Site {
 }
 export interface Fiber {
   projection?: boolean
+  local?: boolean
+  core?: boolean
   domain?: string
   from: Site
   to: Site
   controls: [Vec, Vec, Vec, Vec]
-  stem?: [Vec, Vec, Vec, Vec]
-  arc?: Vec[]
   insight?: Insight
 }
 const unit = (n: number) => n - Math.floor(n)
-// Derive the angular coordinates from the immutable source ID so inserting one
-// new answer does not rotate all older answers within the same nucleus.
 function sourceSeed(id: string) {
   let hash = 2166136261
   for (let k = 0; k < id.length; k++)
@@ -51,66 +62,17 @@ function sourceSeed(id: string) {
   hash = Math.imul(hash ^ (hash >>> 16), 0x45d9f3b)
   return (hash ^ (hash >>> 16)) >>> 0
 }
-const scale = (p: Vec, n: number): Vec => [p[0] * n, p[1] * n, p[2] * n]
 const interpolate = (a: Vec, b: Vec, t: number): Vec =>
   a.map((v, j) => v + (b[j] - v) * t) as Vec
-function linkControls(
-  a: Vec,
-  target: Vec,
-  tangent?: Vec,
-  stem?: Fiber['controls'],
-  route: 'cortical' | 'bridge' = 'cortical',
-  origin: Vec = [0, 0, 0],
-): Fiber['controls'] {
-  const b = stem?.[0] ?? target
-  const innerA = interpolate(origin, interpolate(a, b, 0.18), tangent ? 0.98 : 0.7)
-  const innerB = interpolate(origin, interpolate(a, b, 0.82), tangent ? 0.93 : 0.74)
-  if (tangent) {
-    const dx = b[0] - a[0],
-      dy = b[1] - a[1],
-      dz = b[2] - a[2]
-    const direction =
-      dx * tangent[0] + dy * tangent[1] + dz * tangent[2] >= 0 ? 1 : -1
-    const reach = direction * Math.min(0.11, Math.hypot(dx, dy, dz) * 0.38)
-    for (let j = 0; j < 3; j++) innerA[j] += reach * tangent[j]
+function bundle(from: Site, to: Site): Fiber {
+  const a = interpolate(from.p, to.p, 0.32)
+  const b = interpolate(from.p, to.p, 0.68)
+  const rise = Math.min(0.1, Math.sqrt(distanceSq(from.p, to.p)) * 0.13)
+  for (let k = 0; k < 3; k++) {
+    a[k] += rise * from.normal[k]
+    b[k] += rise * to.normal[k]
   }
-  if (stem) {
-    const approach = Math.min(
-      0.65,
-      Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) * 2.8,
-    )
-    for (let j = 0; j < 3; j++)
-      innerB[j] = b[j] + (b[j] - stem[1][j]) * approach
-  }
-  if (route === 'bridge' && a[0] * b[0] < 0) {
-    // The callosal tract bends medially and arches over the longitudinal fissure.
-    innerA[0] = a[0] * 0.36
-    innerB[0] = b[0] * 0.36
-    innerA[1] = 0.84
-    innerB[1] = 0.84
-  }
-  return [a, innerA, innerB, b]
-}
-function bundle(
-  from: Site,
-  to: Site,
-  tangent?: Vec,
-  stem?: Fiber['controls'],
-): Fiber {
-  return {
-    from,
-    to,
-    controls: linkControls(
-      from.p,
-      to.p,
-      tangent,
-      stem,
-      'cortical',
-      localOrigin(from.locus),
-    ),
-    stem,
-    domain: from.domain,
-  }
+  return { from, to, domain: from.domain, controls: [from.p, a, b, to.p] }
 }
 function insightFiber(
   from: Site,
@@ -125,21 +87,12 @@ function insightFiber(
         interpolate(to.p, bend, 2 / 3),
         to.p,
       ]
-    : linkControls(
-        from.p,
-        to.p,
-        undefined,
-        undefined,
-        from.locus || to.locus ? 'cortical' : 'bridge',
-        from.locus === to.locus ? localOrigin(from.locus) : undefined,
-      )
-  return {
-    from,
-    to,
-    insight,
-    controls,
-    arc: Array.from({ length: 25 }, (_, i) => curvePoint(controls, i / 24)),
+    : bundle(from, to).controls
+  if (insight.kind === 'bridge' && from.side !== to.side) {
+    controls[1] = [from.p[0] * 0.36, 0.84, from.p[2] * 0.6]
+    controls[2] = [to.p[0] * 0.36, 0.84, to.p[2] * 0.6]
   }
+  return { from, to, insight, controls }
 }
 export function curvePoint(p: Fiber['controls'], t: number): Vec {
   const s = 1 - t
@@ -154,14 +107,17 @@ export function curvePoint(p: Fiber['controls'], t: number): Vec {
 type PosteriorDomain = typeof brainstemDomain | typeof cerebellumDomain
 const dailyTopic = /睡懒觉|睡眠|作息|饮食|日常|身体|健康|精力|观察/
 const dailyContext = /情绪|上班|通勤|起居|生活习惯/
-const practicalTopic = /实操|技艺|手工|手艺|工艺|烘焙|烹饪|练习|维修|制作|编织|雕刻|做饭|饺子|馒头/
+const practicalTopic =
+  /实操|技艺|手工|手艺|工艺|烘焙|烹饪|练习|维修|制作|编织|雕刻|做饭|饺子|馒头/
 const marketTopic = /超市|消费|购物|市场|房[地产价屋租子]|租房|零售|古董/
 type Assignment = { domain: PosteriorDomain; topic: string }
 
 // Partition once, before the time and origin filters. Only display membership changes.
 function posteriorAssignments(sources: Source[]) {
   const assigned = new Map<string, Assignment>()
-  const ordered = [...sources].sort((a, b) => sourceSeed(a.id) - sourceSeed(b.id) || a.id.localeCompare(b.id))
+  const ordered = [...sources].sort(
+    (a, b) => sourceSeed(a.id) - sourceSeed(b.id) || a.id.localeCompare(b.id),
+  )
   const minimum = Math.min(8, Math.floor(sources.length / 2))
   // Reserve the other locus's minimum even when every topic matches the first.
   const capacity = Math.min(60, sources.length - minimum)
@@ -175,23 +131,41 @@ function posteriorAssignments(sources: Source[]) {
       if (assigned.has(source.id)) continue
       const topic = source.cluster
       const name = topic.split(' · ').pop() ?? topic
-      const score = primary.test(name) ? 3 : stem && dailyContext.test(name) ? 2
-        : !stem && source.region === domain.region ? 1 : 0
+      const score = primary.test(name)
+        ? 3
+        : stem && dailyContext.test(name)
+          ? 2
+          : !stem && source.region === domain.region
+            ? 1
+            : 0
       if (!score) continue
       const group = groups.get(topic) ?? { score, members: [] }
       group.members.push(source)
       groups.set(topic, group)
     }
-    const ranked = [...groups.entries()].sort(([a, x], [b, y]) =>
-      y.score - x.score || y.members.length - x.members.length || a.localeCompare(b, 'zh-CN'))
+    const ranked = [...groups.entries()].sort(
+      ([a, x], [b, y]) =>
+        y.score - x.score ||
+        y.members.length - x.members.length ||
+        a.localeCompare(b, 'zh-CN'),
+    )
     let chosen = ranked.slice(0, topicLimit)
-    if (chosen.length === topicLimit && chosen.reduce((n, [, g]) => n + g.members.length, 0) < floor)
+    if (
+      chosen.length === topicLimit &&
+      chosen.reduce((n, [, g]) => n + g.members.length, 0) < floor
+    )
       chosen = chosen.slice(0, -1) // Keep a topic slot for the small-graph fallback.
     for (const [, g] of chosen)
-      g.members.sort((a, b) => Number(primary.test(b.title)) - Number(primary.test(a.title)))
+      g.members.sort(
+        (a, b) => Number(primary.test(b.title)) - Number(primary.test(a.title)),
+      )
     let count = 0
     // Round-robin keeps one large topic from consuming the entire anatomical surface.
-    for (let i = 0; count < capacity && chosen.some(([, g]) => i < g.members.length); i++) {
+    for (
+      let i = 0;
+      count < capacity && chosen.some(([, g]) => i < g.members.length);
+      i++
+    ) {
       for (const [topic, g] of chosen) {
         if (i >= g.members.length || count >= capacity) continue
         assigned.set(g.members[i].id, { domain, topic })
@@ -199,10 +173,15 @@ function posteriorAssignments(sources: Source[]) {
       }
     }
     if (count < floor) {
-      const remaining = ordered.filter(s => !assigned.has(s.id))
-      remaining.sort((a, b) => Number(primary.test(b.title)) - Number(primary.test(a.title)))
+      const remaining = ordered.filter((s) => !assigned.has(s.id))
+      remaining.sort(
+        (a, b) => Number(primary.test(b.title)) - Number(primary.test(a.title)),
+      )
       const fallback = remaining.slice(0, floor - count)
-      const topic = new Set(fallback.map(s => s.cluster)).size === 1 ? fallback[0].cluster : domain.name
+      const topic =
+        new Set(fallback.map((s) => s.cluster)).size === 1
+          ? fallback[0].cluster
+          : domain.name
       for (const s of fallback) assigned.set(s.id, { domain, topic })
     }
   }
@@ -216,11 +195,6 @@ function corticalRegion(source: Source) {
   return region
 }
 
-const stemCore: Vec = [0, -0.66, -0.37]
-const cerebellarCore: Vec = [0, -0.61, -0.79]
-const localOrigin = (locus?: Locus) =>
-  locus === 'brainstem' ? stemCore : locus === 'cerebellum' ? cerebellarCore : undefined
-
 function projectionControls(
   from: Vec,
   to: Vec,
@@ -231,21 +205,51 @@ function projectionControls(
     : [from, [0, -0.42, -0.3], [to[0] * 0.56, 0.07, -0.06], to]
 }
 
-export function makeLayout(graph: Graph | null, basis = timelineBasis(graph?.sources ?? [])) {
+function buildLayout(
+  graph: Graph | null,
+  basis: ReturnType<typeof timelineBasis>,
+) {
   const sites: Site[] = [],
     fibers: Fiber[] = [],
     byId = new Map<string, Site>()
+  const meshEdges: MeshEdge[] = [],
+    personalMeshEdges: MeshEdge[] = []
+  const vertices: Site[] = []
+  const charts: Chart[] = [
+    { side: -1 },
+    { side: 1 },
+    { side: -1, locus: 'cerebellum' },
+    { side: 1, locus: 'cerebellum' },
+    { side: 1, locus: 'brainstem' },
+  ]
+  const groups = charts.map(() => new Map<string, Map<string, Source[]>>())
   const sources = graph?.sources ?? []
   const routed = posteriorAssignments(sources)
-  const groups = new Map<string, Source[]>()
-  const corticalSide = (s: Source) =>
-    corticalRegion(s) !== (s.region ?? s.cluster) ? 'right' : s.side
+  const cbTopics = [
+    ...new Set(
+      [...routed.values()]
+        .filter((a) => a.domain === cerebellumDomain)
+        .map((a) => a.topic),
+    ),
+  ].sort()
   for (const src of sources) {
-    if (routed.has(src.id)) continue
-    const key = JSON.stringify([corticalSide(src), corticalRegion(src), src.cluster])
-    const group = groups.get(key)
-    if (group) group.push(src)
-    else groups.set(key, [src])
+    const posterior = routed.get(src.id)
+    const region = posterior?.domain.region ?? corticalRegion(src)
+    const topic = posterior?.topic ?? src.cluster
+    const side = domainOf(region)?.side ?? src.side
+    const part =
+      posterior?.domain === brainstemDomain
+        ? 4
+        : posterior
+          ? 2 + (cbTopics.indexOf(topic) % 2)
+          : side === 'left'
+            ? 0
+            : 1
+    const topics = groups[part].get(region) ?? new Map<string, Source[]>()
+    groups[part].set(region, topics)
+    const members = topics.get(topic)
+    if (members) members.push(src)
+    else topics.set(topic, [src])
   }
   const reserved = new Set<string>([
     brainstemDomain.region,
@@ -260,248 +264,295 @@ export function makeLayout(graph: Graph | null, basis = timelineBasis(graph?.sou
     reserved.has(name) || byId.has(name)
       ? JSON.stringify(['topic', parent, name])
       : name
+  let maxYear = 0
+  function timestamp(src: Source) {
+    const seconds = sourceTime(src, basis)
+    if (seconds === undefined) return undefined
+    const ms = seconds * 1000
+    const year = new Date(ms).getUTCFullYear()
+    const start = Date.UTC(year, 0, 1)
+    return (
+      year + clamp((ms - start) / (Date.UTC(year + 1, 0, 1) - start), 0, 0.998)
+    )
+  }
   const register = (site: Site) => {
+    if (site.kind === 'node' && site.at !== undefined) {
+      site.year = Math.floor(site.at)
+      maxYear = Math.max(maxYear, site.year)
+      if (site.cluster)
+        site.cluster.at = Math.min(site.cluster.at ?? Infinity, site.at)
+    }
     sites.push(site)
     byId.set(site.id, site)
   }
-  for (const side of [-1, 1]) {
-    const sorted = Array.from(groups.values())
-      .filter((g) => corticalSide(g[0]) === (side === 1 ? 'right' : 'left'))
-      .sort((a, b) => a[0].cluster.localeCompare(b[0].cluster, 'zh-CN'))
-    const regions = new Map<string, Site>()
-    const regionNames = [...new Set(sorted.map(g => corticalRegion(g[0])))]
-    regionNames.forEach((name, j) => {
-      const u = -0.76 + (1.52 * (j + 0.5)) / regionNames.length,
-        v = 0.18 + 0.61 * unit(j * 0.618 + 0.32)
-      const region: Site = {
-        id: byId.has(name) ? JSON.stringify(['region', side, name]) : name,
-        kind: 'cluster',
-        p: surface(domainOf(name)?.u ?? u, domainOf(name)?.v ?? v, side, 0.66),
-        label: domainOf(name)?.name ?? name,
-        domain: name,
-        side,
-        level: 1,
-      }
-      regions.set(name, region)
-      register(region)
-    })
-    sorted.forEach((group, g) => {
-      const region = corticalRegion(group[0])
-      const domain = domainOf(region)
-      const u = domain
-        ? domain.u + 0.34 * (unit(g * 0.618 + 0.24) - 0.5)
-        : sorted.length > 1
-          ? -0.76 + (1.52 * (g + 0.5)) / sorted.length
-          : 0
-      const v = domain
-        ? domain.v + 0.24 * (unit(g * 0.414 + 0.13) - 0.5)
-        : 0.16 + 0.63 * unit(g * 0.618 + 0.33)
-      const cluster: Site = {
-        id: topicId(group[0].cluster, regions.get(region)!.id),
-        kind: 'cluster',
-        p: surface(u, v, side, 0.69),
-        label: group[0].cluster,
-        domain: region,
-        side,
-        level: 2,
-        cluster: regions.get(region),
-      }
-      register(cluster)
-      if (cluster.cluster) fibers.push(bundle(cluster.cluster, cluster))
-      const spread = domain
-        ? 0.31
-        : Math.min(
-            1.75,
-            0.23 +
-              2.6 * Math.sqrt(group.length / (graph?.sources.length || 1)),
+  const surfaces: Site[][] = []
+  const priority = (s: Source) =>
+    Number(s.origin === 'personal') * 2 + Math.log1p(Math.max(0, s.votes ?? 0))
+  for (const [part, chart] of charts.entries()) {
+    const { side, locus } = chart
+    const topicsByRegion = groups[part]
+    const names = [...topicsByRegion.keys()].sort()
+    if (!names.length)
+      names.push(
+        ...domains
+          .filter((d) =>
+            locus
+              ? d.locus === locus
+              : !d.locus && (d.side === 'left') === side < 0,
           )
-      const branches = group.length < 12 ? 0 : group.length < 55 ? 3 : 4
-      const stems: Fiber['controls'][] = Array.from(
-        { length: branches },
-        (_, i) => {
-          const angle = (2 * Math.PI * (i + 0.5)) / branches
-          const join = surface(
-            u + spread * 0.46 * Math.cos(angle),
-            v + spread * 0.32 * Math.sin(angle),
-            side,
-            0.83,
-          )
-          return [
-            join,
-            interpolate(join, cluster.p, 0.35),
-            scale(interpolate(join, cluster.p, 0.77), 0.97),
-            cluster.p,
-          ]
-        },
+          .map((d) => d.region),
       )
-      // A stable order also gives each topic a reproducible sample of links in the overview.
-      const ordered = group
-        .map((src) => ({
-          src,
-          seed: sourceSeed(src.id),
-          order: sourceSeed('edge/' + src.id),
-        }))
-        .sort((a, b) => a.order - b.order || a.src.id.localeCompare(b.src.id))
-      ordered.forEach(({ src, seed }) => {
-        const r = Math.sqrt(((seed & 0xffff) + 0.5) / 65536),
-          theta = ((seed >>> 16) * 2 * Math.PI) / 65536
-        // Reflect at the parametric boundaries to keep density smooth at a lobe's tip.
-        const fold = (x: number, lo: number, hi: number) =>
-          lo +
-          Math.abs(((x - lo + 2 * (hi - lo)) % (2 * (hi - lo))) - (hi - lo))
-        const pu = fold(u + spread * r * Math.cos(theta), -0.975, 0.975) * -1
-        const pv =
-          1 - fold(v + spread * r * Math.sin(theta) * 0.68, 0.012, 0.988)
-        const year = sourceYear(src, basis)
-        const depthYear = year ?? sourceYear(src, 'content')
-        const depth =
-          0.91 +
-          0.08 *
-            (depthYear
-              ? clamp(
-                  (depthYear - 2015) / Math.max(1, new Date().getFullYear() - 2015),
-                  0,
-                  1,
-                )
-              : unit(seed * 0.4142))
-        const { p, tangent } = placeOnGyrus(surface(pu, pv, side), side, depth)
-        const node: Site = {
-          id: src.id,
-          kind: 'node',
-          label: src.title,
-          domain: region,
-          p,
-          year,
-          side: src.side === 'left' ? -1 : 1,
-          cluster,
-          phase: pu * 5 + pv * 4,
-          personal: src.origin === 'personal',
-        }
-        register(node)
-        fibers.push(
-          bundle(
-            node,
-            cluster,
-            tangent,
-            stems[Math.floor((theta * branches) / (2 * Math.PI))],
-          ),
-        )
-      })
-    })
-  }
-  for (const domain of [brainstemDomain, cerebellumDomain]) {
-    const sources =
-      graph?.sources.filter((s) => routed.get(s.id)?.domain === domain) ?? []
-    if (!sources.length) continue
-    const topics = new Map<string, Source[]>()
-    for (const s of sources) {
-      const name = routed.get(s.id)!.topic
-      const topic = topics.get(name)
-      if (topic) topic.push(s)
-      else topics.set(name, [s])
-    }
-    const stem = domain.locus === 'brainstem'
-    const common = {
-      locus: domain.locus,
-      domain: domain.region,
-    }
-    const hub: Site = {
-      ...common,
-      id: domain.region,
-      kind: 'cluster',
-      level: 1,
-      label: domain.name,
-      side: stem ? 1 : -1,
-      p: stem ? stemCore : cerebellarCore,
-    }
-    register(hub)
-    const names = [...topics.keys()].sort((a, b) => a.localeCompare(b, 'zh-CN'))
-    names.forEach((name, i) => {
-      const t = names.length === 1 ? 0.5 : i / (names.length - 1)
-      const u = 0.59 - 1.27 * t
-      const v = unit(0.25 + i * 0.618)
-      const side = i % 2 ? 1 : -1
-      const place = (u: number, v: number, depth: number) =>
-        stem
-          ? placeOnBrainstem(u, v, depth)
-          : placeOnCerebellum(u, v, side, depth)
-      const topic: Site = {
-        ...common,
+    const counts = names.map((name) =>
+      [...(topicsByRegion.get(name)?.values() ?? [])].reduce(
+        (n, g) => n + g.length,
+        0,
+      ),
+    )
+    const real = counts.reduce((a, b) => a + b, 0)
+    // Sparse posterior patches still need enough line endpoints to trace a lobule.
+    const minimum = locus === 'cerebellum' && real < 48 ? 80 : locus ? 48 : 260
+    const size = graph ? Math.max(real, minimum) : [151, 151, 44, 44, 18][part]
+    const slots = surfaceSlots(chart, size)
+    const seeds = names.map(
+      (name, i) =>
+        domainOf(name) ?? { u: (2 * (i + 0.5)) / names.length - 1, v: 0.5 },
+    )
+    const patches = territories(
+      slots,
+      seeds,
+      quotas(
+        counts.map((n) => n || 1),
+        size,
+      ),
+      !!locus,
+    )
+    const local: Site[] = []
+    let relayIndex = 0
+    const addRelay = (
+      slot: (typeof slots)[number],
+      domain: string,
+      cluster?: Site,
+    ) => {
+      local.push({
+        ...chart,
+        ...slot,
+        domain,
+        cluster,
         kind: 'cluster',
-        level: 2,
-        label: name,
-        side,
-        id: topicId(name, domain.region),
-        p: place(u, v, 0.6).p,
-        cluster: hub,
-      }
-      register(topic)
-      fibers.push(bundle(hub, topic))
-      for (const src of topics
-        .get(name)!
-        .slice()
-        .sort((a, b) => sourceSeed(a.id) - sourceSeed(b.id))) {
-        const seed = sourceSeed(src.id)
-        const height = clamp(
-          u * 0.78 + 0.95 * ((seed & 0xffff) / 65535 - 0.5),
-          -1,
-          1,
-        )
-        const azimuth = unit(v + (seed >>> 16) / 65536)
-        const { p, tangent } = place(
-          height,
-          azimuth,
-          0.92 + 0.07 * unit(seed * 0.414),
-        )
-        const node: Site = {
-          ...common,
-          id: src.id,
-          kind: 'node',
-          p,
-          label: src.title,
-          side: src.side === 'left' ? -1 : 1,
-          cluster: topic,
-          year: sourceYear(src, basis),
-          personal: src.origin === 'personal',
-          phase: azimuth * 6,
+        relay: true,
+        id: 'relay/' + part + '/' + relayIndex++,
+        label: '',
+      })
+    }
+    names.forEach((domain, i) => {
+      const patch = patches[i]
+      // Both cerebellar lobules share one logical major region in the atlas.
+      const existing = byId.get(domain)
+      const id =
+        existing && !locus && existing.side !== side
+          ? JSON.stringify(['region', side, domain])
+          : domain
+      let hub = byId.get(id)
+      if (!hub && (counts[i] || !graph)) {
+        hub = {
+          ...chart,
+          ...(counts[i]
+            ? hubPosition(chart, patch, 1.005)
+            : projected(chart, seeds[i], 1.005)),
+          id,
+          domain,
+          kind: 'cluster',
+          level: 1,
+          label: domainOf(domain)?.name ?? domain,
         }
-        register(node)
-        fibers.push(bundle(node, topic, tangent))
+        register(hub)
+        local.push(hub)
       }
+      const topics = [...(topicsByRegion.get(domain) ?? [])].sort(([a], [b]) =>
+        a.localeCompare(b, 'zh-CN'),
+      )
+      if (!topics.length || !hub) {
+        for (const slot of patch) addRelay(slot, domain, hub)
+        return
+      }
+      const sets = territories(
+        patch,
+        topicSeeds(patch, topics.length),
+        quotas(
+          topics.map(([, g]) => g.length),
+          patch.length,
+        ),
+        !!locus,
+        true,
+      )
+      topics.forEach(([label, members], k) => {
+        const positions = sets[k]
+        const topic: Site = {
+          ...chart,
+          ...hubPosition(chart, positions, 0.995),
+          domain,
+          cluster: hub,
+          kind: 'cluster',
+          level: 2,
+          label,
+          id: topicId(label, hub.id),
+        }
+        register(topic)
+        local.push(topic)
+        fibers.push(bundle(hub, topic))
+        positions.sort(
+          (a, b) => distanceSq(a.p, topic.p) - distanceSq(b.p, topic.p),
+        )
+        members.sort(
+          (a, b) => priority(b) - priority(a) || a.id.localeCompare(b.id),
+        )
+        // Interleave the structural relays among real answers on sparse patches.
+        // The highest-ranked member still takes the slot closest to the hub.
+        let member = 0
+        positions.forEach((slot, j) => {
+          if (j !== Math.floor((member * positions.length) / members.length))
+            return addRelay(slot, domain, topic)
+          const src = members[member++]
+          const node: Site = {
+            ...chart,
+            ...slot,
+            domain,
+            cluster: topic,
+            kind: 'node',
+            id: src.id,
+            label: src.title,
+            votes: src.votes,
+            personal: src.origin === 'personal',
+            at: timestamp(src),
+          }
+          register(node)
+          local.push(node)
+          fibers.push({ ...bundle(node, topic), core: member <= 5 })
+        })
+      })
+    })
+    const chord = locus ? 0.22 : 0.26
+    meshEdges.push(...gabriel(local, chord))
+    // Re-triangulate around the surviving bookmarks and their visible hubs.
+    const personal = new Set<Site>()
+    for (const node of local.filter((s) => s.personal)) {
+      personal.add(node)
+      if (node.cluster) personal.add(node.cluster)
+      if (node.cluster?.cluster) personal.add(node.cluster.cluster)
+    }
+    personalMeshEdges.push(
+      ...gabriel(
+        local.filter((s) => personal.has(s)),
+        chord,
+      ),
+    )
+    surfaces.push(local)
+    vertices.push(...local)
+  }
+  // The vermis is the only transverse surface adjacency. Keep its short
+  // crossings apart along the midline, independently of topic membership.
+  function vermis(left: Site[], right: Site[], edges: MeshEdge[]) {
+    const pairs = left
+      .filter((a) => Math.abs(a.p[0]) < 0.14)
+      .flatMap((from) =>
+        right
+          .filter((b) => Math.abs(b.p[0]) < 0.14)
+          .map((to) => ({ from, to, d: distanceSq(from.p, to.p) })),
+      )
+    pairs.sort((a, b) => a.d - b.d)
+    const used: Site[] = []
+    for (const { from, to, d } of pairs) {
+      if (used.length === 8 || d > 0.22 ** 2) break
+      if (
+        used.some(
+          (s) =>
+            distanceSq(s.p, from.p) < 0.045 ** 2 ||
+            distanceSq(s.p, to.p) < 0.045 ** 2,
+        )
+      )
+        continue
+      edges.push({ from, to, kind: 'vermis' })
+      used.push(from, to)
+    }
+  }
+  vermis(surfaces[2], surfaces[3], meshEdges)
+  const personalVertex = (s: Site) => !s.relay && (!!s.personal || !!s.level)
+  vermis(
+    surfaces[2].filter(personalVertex),
+    surfaces[3].filter(personalVertex),
+    personalMeshEdges,
+  )
+  const stem = byId.get(brainstemDomain.region) ?? surfaces[4][0]
+  for (const [i, local] of surfaces.slice(0, 4).entries()) {
+    const nearest = (a: Site, b: Site) =>
+      distanceSq(a.p, stem.p) - distanceSq(b.p, stem.p)
+    const end =
+      local.filter((s) => s.level === 1).sort(nearest)[0] ??
+      [...local].sort(nearest)[0]
+    fibers.push({
+      ...bundle(stem, end),
+      projection: true,
+      controls: projectionControls(stem.p, end.p, i >= 2),
     })
   }
-  const stemHub = byId.get(brainstemDomain.region)
-  if (stemHub) {
-    // Use the largest populated region on each side as its cortical relay.
-    const sizes = new Map<Site, number>()
-    for (const s of sites) {
-      const hub = s.cluster?.cluster
-      if (s.kind === 'node' && hub && !hub.locus)
-        sizes.set(hub, (sizes.get(hub) ?? 0) + 1)
+  // Sparse lobules can have a gap wider than a Gabriel chord. Complete the
+  // local skeleton with short, surface-following tracts, keeping the mesh strict.
+  const adjacent = new Map(vertices.map((site) => [site, new Set<Site>()]))
+  function connect(from: Site, to: Site) {
+    adjacent.get(from)!.add(to)
+    adjacent.get(to)!.add(from)
+  }
+  for (const edge of [...meshEdges, ...fibers]) connect(edge.from, edge.to)
+  for (const local of surfaces) {
+    for (const site of local) {
+      const neighbors = adjacent.get(site)!
+      const degree = [...neighbors].filter((s) => site.relay || !s.relay).length
+      if (degree >= 2) continue
+      const aligned = (s: Site) =>
+        s.normal.reduce((sum, n, k) => sum + n * site.normal[k], 0) > 0.25
+      const candidates = local.filter(
+        (s) => s !== site && !neighbors.has(s) && (site.relay || !s.relay),
+      )
+      candidates.sort(
+        (a, b) =>
+          Number(aligned(b)) - Number(aligned(a)) ||
+          distanceSq(site.p, a.p) - distanceSq(site.p, b.p),
+      )
+      for (const other of candidates.slice(0, 2 - degree)) {
+        const tract = bundle(site, other)
+        if (!aligned(other)) {
+          // A sparsely populated turn of the stem may have no real neighbor on
+          // the same face. Route around its periodic surface through the midpoint.
+          let dv = other.v! - site.v!
+          if (site.locus) dv -= Math.round(dv)
+          const middleV = site.v! + dv / 2
+          const mid = projected(
+            site,
+            {
+              u: (site.u! + other.u!) / 2,
+              v: site.locus ? unit(middleV) : middleV,
+            },
+            0.99,
+          ).p
+          const control = mid.map(
+            (v, k) => 2 * v - (site.p[k] + other.p[k]) / 2,
+          ) as Vec
+          tract.controls = [
+            site.p,
+            interpolate(site.p, control, 2 / 3),
+            interpolate(other.p, control, 2 / 3),
+            other.p,
+          ]
+        }
+        fibers.push({ ...tract, local: true })
+        connect(site, other)
+      }
     }
-    const hubs = [...sizes].sort((a, b) => b[1] - a[1]).map(([hub]) => hub)
-    for (const side of [-1, 1]) {
-      const hub = hubs.find((h) => h.side === side)
-      if (hub)
-        fibers.push({
-          ...bundle(stemHub, hub),
-          projection: true,
-          controls: projectionControls(stemHub.p, hub.p),
-        })
-    }
-    const cb = byId.get(cerebellumDomain.region)
-    if (cb)
-      fibers.push({
-        ...bundle(cb, stemHub),
-        projection: true,
-        controls: projectionControls(cb.p, stemHub.p, true),
-      })
   }
   for (const [i, insight] of (graph?.insights ?? []).entries()) {
     const a = byId.get(insight.sources[0]),
       b = byId.get(insight.sources[1])
     if (!a || !b) continue
-    if (insight.kind === 'bridge' && a.side === b.side) continue
     const bridge =
       insight.kind === 'bridge' ? insightFiber(a, b, insight) : null
     let p = interpolate(a.p, b.p, 0.5)
@@ -522,6 +573,11 @@ export function makeLayout(graph: Graph | null, basis = timelineBasis(graph?.sou
     const beacon: Site = {
       id: insight.id,
       kind: 'insight',
+      normal: normalize(interpolate(a.normal, b.normal, 0.5)),
+      at:
+        a.at !== undefined && b.at !== undefined
+          ? Math.max(a.at, b.at)
+          : undefined,
       p,
       label: insight.title,
       domain: a.domain,
@@ -544,7 +600,16 @@ export function makeLayout(graph: Graph | null, basis = timelineBasis(graph?.sou
       }
     }
   }
-  return { sites, fibers, byId }
+  return {
+    sites,
+    vertices,
+    meshEdges,
+    personalMeshEdges,
+    fibers,
+    byId,
+    maxYear,
+    preview: !graph,
+  }
 }
 export function shortestAngle(target: number, current: number) {
   return (
@@ -559,114 +624,13 @@ export function focusAngles(p: Vec) {
   }
 }
 
-// The signed-out preview uses the same gyral positions and local routing as the graph.
-function restingLayout() {
-  const nuclei: { locus?: Locus; p: Vec; region: string; radius: number }[] = []
-  const tracts: {
-    controls: Fiber['controls']
-    regions: [string, string]
-    callosal: boolean
-    locus?: Locus
-    projection?: boolean
-  }[] = []
-  const anchors = domains
-    .filter((d) => !d.locus || d.locus === 'cerebrum')
-    .map((domain, i) => {
-      const side = domain.side === 'left' ? -1 : 1
-      const { p: anchor, tangent } = placeOnGyrus(
-        surface(domain.u, domain.v, side),
-        side,
-        0.985,
-      )
-      const core = surface(domain.u, domain.v, side, 0.69)
-      const regions: [string, string] = [domain.region, domain.region]
-      tracts.push({
-        controls: linkControls(anchor, core, tangent),
-        regions,
-        callosal: false,
-      })
-      nuclei.push({ p: core, region: domain.region, radius: 2.15 })
-      for (let j = 0; j < 6; j++) {
-        const angle = 2 * Math.PI * unit((j + 1) * 0.618 + i * 0.414)
-        const radius = 0.16 + 0.16 * unit(0.29 + j * 0.381 + i * 0.17)
-        const tip = placeOnGyrus(
-          surface(
-            domain.u + radius * Math.cos(angle),
-            domain.v + radius * 0.7 * Math.sin(angle),
-            side,
-          ),
-          side,
-          0.96,
-        )
-        tracts.push({
-          controls: linkControls(tip.p, core, tip.tangent),
-          regions,
-          callosal: false,
-        })
-        nuclei.push({ p: tip.p, region: domain.region, radius: 1.55 })
-      }
-      return { domain, anchor, core, locus: domain.locus }
-    })
-  const left = anchors
-    .filter((a) => a.domain.side === 'left')
-    .sort((a, b) => a.core[2] - b.core[2])
-  const right = anchors
-    .filter((a) => a.domain.side === 'right')
-    .sort((a, b) => a.core[2] - b.core[2])
-  left.forEach((a, i) => {
-    const b = right[Math.round((i * (right.length - 1)) / (left.length - 1))]
-    const innerA = scale(a.core, 0.5),
-      innerB = scale(b.core, 0.53)
-    innerA[1] += 0.23
-    innerB[1] += 0.19
-    tracts.push({
-      controls: [a.core, innerA, innerB, b.core],
-      regions: [a.domain.region, b.domain.region],
-      callosal: true,
-    })
-  })
-  for (const domain of [brainstemDomain, cerebellumDomain]) {
-    const { locus, region } = domain
-    const stem = locus === 'brainstem'
-    const core = stem ? stemCore : cerebellarCore
-    anchors.push({ domain, core, anchor: core, locus })
-    const count = stem ? 9 : 8
-    for (let j = 0; j < count; j++) {
-      const u = 0.73 - (1.7 * j) / (count - 1)
-      const v = unit(0.5 + j * 0.618)
-      const { p, tangent } = stem
-        ? placeOnBrainstem(u, v)
-        : placeOnCerebellum(u, v, j % 2 ? 1 : -1)
-      nuclei.push({ locus, p, region, radius: 1.65 })
-      tracts.push({
-        locus,
-        regions: [region, region],
-        controls: linkControls(p, core, tangent, undefined, 'cortical', localOrigin(locus)),
-        callosal: false,
-      })
-    }
-  }
-  for (const target of [left[0], right[0]]) {
-    tracts.push({
-      locus: 'brainstem',
-      projection: true,
-      callosal: false,
-      regions: [brainstemDomain.region, target.domain.region],
-      controls: projectionControls(stemCore, target.core),
-    })
-  }
-  tracts.push({
-    locus: 'cerebellum',
-    projection: true,
-    callosal: false,
-    regions: [cerebellumDomain.region, brainstemDomain.region],
-    controls: projectionControls(cerebellarCore, stemCore, true),
-  })
-  return {
-    nuclei,
-    tracts,
-    anchors,
-    projections: tracts.filter((t) => t.projection),
-  }
+let preview: ReturnType<typeof buildLayout> | undefined
+export function restingLayout() {
+  return (preview ??= buildLayout(null, 'content'))
 }
-export const resting = restingLayout()
+export function makeLayout(
+  graph: Graph | null,
+  basis = timelineBasis(graph?.sources ?? []),
+) {
+  return graph ? buildLayout(graph, basis) : restingLayout()
+}

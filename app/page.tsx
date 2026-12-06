@@ -6,19 +6,20 @@ import {
   useMemo,
   useRef,
   useState,
+  useSyncExternalStore,
 } from 'react'
 import Brain, { type BrainView } from '../components/Brain'
 import { useCollectionChat } from '../components/CopilotChat'
 import KanshanBot, { guideFor, type BotContext } from '../components/KanshanBot'
 import TimelineRiver, { datedSources, PeriodPanel, periodTitle, type Period } from '../components/TimelineRiver'
-import { TimelineBar, YearPanel } from '../components/TimelineBar'
+import { createYearCursor, TimelinePosition, TimelineBar, YearPanel } from '../components/TimelineBar'
 import { OAuthForm } from '../components/OAuthForm'
 import { highlightFor } from '../lib/qa-retrieval'
 import Drawer from '../components/Drawer'
 import { Icon, Mark } from '../components/Icon'
 import { atlasOverview, NodeDetailPanel, OverviewPanel, InsightPanel, Intro, kinds, SourcePanel } from '../components/Panel'
 import { makeLayout } from '../components/cortex-layout'
-import { domainOf, type Theme } from '../lib/domains'
+import { domainColor, domainOf, type Theme } from '../lib/domains'
 import { lensNames, matchesLens, practicalConflict, sourceYear, timelineBasis, timelineYears, type Lens } from '../lib/insight-lens'
 import type { ChatTurn, Graph, Insight, Source } from '../lib/types'
 
@@ -149,6 +150,7 @@ export default function Page() {
     [savedGraph, setGraph] = useState<Graph | null>(null)
   const chat = useCollectionChat(user?.uid)
   const [botOpen, setBotOpen] = useState(false)
+  const [botTarget, setBotTarget] = useState<BotContext | null>(null)
   const [selection, select] = useState<Selection | null>(null),
     [choice, setChoice] = useState(0),
     [focusId, focus] = useState<string | null>(null)
@@ -172,21 +174,14 @@ export default function Page() {
     [view, setView] = useState<BrainView>('global'),
     [resetKey, reset] = useState(0)
   const [personalOnly, setPersonalOnly] = useState(false)
-  const [timeline, setTimeline] = useState(true),
-    [selectedYear, setYear] = useState<number | null>(null)
+  const [timeline, setTimeline] = useState(false)
+  const [cursor] = useState(createYearCursor)
+  const setYear = cursor.set
   const [stage, setStage] = useState<'brain' | 'time'>('brain')
   const [period, setPeriod] = useState<Period | null>(null)
   const [pane, setPane] = useState<'insights' | 'year'>('insights')
   const [locateKey, bumpLocate] = useState(0)
   const [located, setLocated] = useState<string | null>(null)
-  const [query, setQuery] = useState(''),
-    [searchOpen, setSearchOpen] = useState(false)
-  const [suggestions, setSuggestions] = useState<{
-    uid: string
-    items: string[]
-    at: number
-  } | null>(null)
-  const [suggestionStatus, setSuggestionStatus] = useState('')
   const [dialog, setDialog] = useState<'oauth' | 'quota' | 'account' | null>(
       null,
     ),
@@ -198,8 +193,7 @@ export default function Page() {
     [error, setError] = useState(''),
     [notice, setNotice] = useState('')
   const stageElement = useRef<HTMLElement>(null)
-  const search = useRef<HTMLInputElement>(null),
-    panel = useRef<HTMLDivElement>(null),
+  const panel = useRef<HTMLDivElement>(null),
     epoch = useRef(0),
     running = useRef(false)
   const basis = useMemo(() => timelineBasis(graph?.sources ?? []), [graph])
@@ -208,18 +202,23 @@ export default function Page() {
     return personalOnly ? sources.filter(s => s.origin === 'personal') : sources
   }, [graph, personalOnly])
   const series = useMemo(() => timelineYears(scopedSources, basis), [scopedSources, basis])
-  const year = selectedYear !== null && series
-    ? Math.max(series.minYear, Math.min(selectedYear, series.maxYear))
-    : null
-  const cutoff = stage === 'brain' && timeline ? year : null
+  function readYear() {
+    const year = cursor.read()
+    return year !== null && series ? Math.max(series.minYear, Math.min(year, series.maxYear + 0.999)) : null
+  }
+  const displayYear = useSyncExternalStore(cursor.subscribe, () => {
+    const year = readYear()
+    return year === null ? null : Math.floor(year)
+  }, () => null)
+  const panelCutoff = stage === 'brain' && timeline ? displayYear : null
   const visibleSources = useMemo(() => {
     const sources = new Map<string, Source>()
     for (const s of scopedSources) {
-      if (cutoff != null && (sourceYear(s, basis) ?? Infinity) > cutoff) continue
+      if (panelCutoff != null && (sourceYear(s, basis) ?? Infinity) > panelCutoff) continue
       sources.set(s.id, s)
     }
     return sources
-  }, [scopedSources, basis, cutoff])
+  }, [scopedSources, basis, panelCutoff])
   const visibleInsights = useMemo(
     () =>
       graph?.insights.filter((i) => {
@@ -269,46 +268,40 @@ export default function Page() {
     (best, r) => (!best || r.saved > best.saved ? r : best),
     undefined,
   )
+  function postContext(s: Source): BotContext {
+    return { kind: 'post', label: s.title, id: s.id, personal, anchorIds: [s.id] }
+  }
   function currentContext(): BotContext {
     if (!user) return { kind: 'guest', label: '', personal }
     if (!graph) return { kind: 'waiting', label: '', personal }
-    if (single) return { kind: 'post', label: single.title, id: single.id, personal }
-    if (stage === 'time' && period) return { kind: 'period', label: periodTitle(period), personal }
-    if (pane === 'year' && year !== null) return { kind: 'period', label: year + ' 年', personal }
-    if (node) return { kind: 'node', label: node.site.label, id: node.site.id, personal }
-    if (active) return { kind: 'insight', label: active.title, id: active.id, personal }
-    if (lens !== 'all' && stage === 'brain') return { kind: 'lens', label: lensNames[lens], personal }
-    return { kind: 'overview', label: favoriteRegion?.site.label ?? '收藏', personal }
-  }
-  const botContext = currentContext()
-  const prompts =
-    suggestions?.uid === user?.uid && suggestions
-      ? suggestions.items
-      : [...new Set(graph?.prompts ?? [])].slice(0, 4)
-  useEffect(() => {
-    if (
-      !searchOpen ||
-      !user ||
-      (suggestions?.uid === user.uid && Date.now() - suggestions.at < 3600000)
-    )
-      return
-    let mounted = true
-    setSuggestionStatus('正在刷新')
-    api<{ items: string[] }>('/api/prompts')
-      .then(({ items }) => {
-        if (mounted) {
-          setSuggestions({ uid: user.uid, items, at: Date.now() })
-          setSuggestionStatus('')
-        }
-      })
-      .catch(() => {
-        if (mounted) setSuggestionStatus('显示上次同步的问题')
-      })
-    return () => {
-      mounted = false
+    if (single) return postContext(single)
+    if (stage === 'time' && period) {
+      const rows = riverEvents.filter(e => e.month >= period.start && e.month < period.start + period.months)
+      const anchorIds = rows.sort((a, b) => (b.source.votes ?? 0) - (a.source.votes ?? 0))
+        .slice(0, 8).map(e => e.source.id)
+      return { kind: 'period', id: `period-${period.start}-${period.months}`, label: periodTitle(period), personal, anchorIds }
     }
-  }, [searchOpen, user, suggestions])
-
+    if (pane === 'year' && displayYear !== null) return {
+      kind: 'period', id: 'year-' + displayYear, label: displayYear + ' 年', personal,
+      anchorIds: (series?.byYear.get(displayYear) ?? []).slice(0, 8).map(s => s.id),
+    }
+    if (node) return { kind: 'node', label: node.site.label, id: node.site.id, personal, anchorIds: node.posts.slice(0, 8).map(s => s.id) }
+    if (active) return { kind: 'insight', label: active.title, id: active.id, personal, anchorIds: active.sources }
+    if (lens !== 'all' && stage === 'brain') return { kind: 'lens', label: lensNames[lens], personal, anchorIds: list.slice(0, 4).flatMap(i => i.sources) }
+    return { kind: 'overview', label: favoriteRegion?.site.label ?? '收藏', personal, anchorIds: favoriteRegion?.posts.slice(0, 8).map(s => s.id) }
+  }
+  const panelContext = currentContext()
+  const botContext = botOpen && botTarget ? botTarget : panelContext
+  function openKanshanFor(target: BotContext) {
+    chat.clear()
+    setBotTarget(target)
+    setBotOpen(true)
+    if (stage === 'brain' && target.id) {
+      focus(target.id)
+      setLocated(target.kind === 'post' ? target.id : null)
+      bumpLocate(n => n + 1)
+    }
+  }
   const selectInsight = useCallback((i: Insight, revealPanel = false) => {
     setPane('insights')
     setLocated(null)
@@ -331,7 +324,7 @@ export default function Page() {
       setStage('brain')
       setPeriod(null)
       setLens('all')
-      setTimeline(true)
+      setTimeline(false)
       setPersonalOnly(false)
       setYear(null)
       showOverview()
@@ -405,16 +398,6 @@ export default function Page() {
   }, [restore])
 
   useEffect(() => {
-    const handler = (e: KeyboardEvent) => {
-      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'k') {
-        e.preventDefault()
-        search.current?.focus()
-      } else if (e.key === 'Escape') setSearchOpen(false)
-    }
-    window.addEventListener('keydown', handler)
-    return () => window.removeEventListener('keydown', handler)
-  }, [])
-  useEffect(() => {
     if (!notice) return
     const t = window.setTimeout(() => setNotice(''), 4500)
     return () => clearTimeout(t)
@@ -438,6 +421,7 @@ export default function Page() {
     void run('host', async () => {
       await api('/api/auth/host', {})
       chat.cancel()
+      setBotTarget(null)
       setBotOpen(false)
       setStage('brain')
       setPane('insights')
@@ -445,7 +429,6 @@ export default function Page() {
       setGraph(null)
       select(null)
       focus(null)
-      setSuggestions(null)
       setDialog(null)
       await restore(++epoch.current)
     })
@@ -463,17 +446,16 @@ export default function Page() {
       await api('/api/auth/logout', {})
       epoch.current++
       chat.cancel()
+      setBotTarget(null)
       setBotOpen(false)
       setStage('brain')
       setPane('insights')
       setLocated(null)
       setGraph(null)
       setUser(null)
-      setSuggestions(null)
       select(null)
       focus(null)
       setDialog(null)
-      setQuery('')
       setTimeline(false)
       setLens('all')
       setQuota(null)
@@ -492,43 +474,6 @@ export default function Page() {
       api<{ items: Quota[] }>('/api/quota')
         .then((r) => setQuota(r.items))
         .catch((e) => setQuotaError(errorMessage(e)))
-  }
-  function detect(
-    question: string,
-    mode: 'live' | 'challenge' = 'live',
-    sourceIds?: string[],
-  ) {
-    const q = question.trim()
-    if (!q) return
-    setSearchOpen(false)
-    search.current?.blur()
-    if (!user) {
-      setDialog('oauth')
-      return
-    }
-    void run(mode, async () => {
-      setProgress(
-        mode === 'challenge' ? '正在检索近 90 天实测…' : '正在检索知乎证据…',
-      )
-      await readEvents(
-        '/api/probe',
-        { question: q, mode, sourceIds },
-        (event) => {
-          if (event.message) setProgress(event.message)
-          if (event.graph && event.insight) {
-            setGraph(event.graph)
-            setStage('brain')
-            chat.clear()
-            setLens(event.insight.kind === 'live' ? 'conflict' : event.insight.kind)
-            selectInsight(event.insight)
-            setQuery(q)
-            setPersonalOnly(false)
-            setYear(null)
-            setDialog(null)
-          }
-        },
-      )
-    })
   }
   function changeLens(l: Lens) {
     chat.clear()
@@ -589,43 +534,24 @@ export default function Page() {
     if (window.matchMedia('(max-width: 800px)').matches)
       stageElement.current?.scrollIntoView({ block: 'start' })
   }
+  function questionContext(q: string) {
+    const suggested = guideFor(botContext).prompts.includes(q)
+    const previous = chat.turns.at(-1)?.result
+    if (!suggested && previous &&
+      (previous.followUps.includes(q) || /那我|展开|第\s*[0-9一二三四五六]+\s*点/.test(q))) {
+      return { anchorIds: previous.citations.map(c => c.id) }
+    }
+    if (suggested || ['post', 'insight', 'period', 'node'].includes(botContext.kind) || q.includes(botContext.label)) {
+      return { id: botContext.id, anchorIds: botContext.anchorIds, label: botContext.label }
+    }
+    return {}
+  }
   function askCollection(q: string) {
     if (!graph || !chat.ready || chat.pending) return
-    const previous = chat.turns.at(-1)?.result
-    const contextual =
-      guideFor(botContext).prompts.includes(q) ||
-      q.includes(botContext.label) ||
-      /这篇|这个话题|这一时期|两篇原帖/.test(q)
-    let ids: string[]
-    if (
-      previous &&
-      (previous.followUps.includes(q) || /那我|展开|第\s*[0-9一二三四五六]+\s*点/.test(q))
-    )
-      ids = previous.citations.map((c) => c.id)
-    else if (!contextual) ids = []
-    else if (single) ids = [single.id]
-    else if (stage === 'time' && period)
-      ids = riverEvents
-        .filter((e) => e.month >= period.start && e.month < period.start + period.months)
-        .sort(
-          (a, b) =>
-            Number(b.source.origin === 'personal') - Number(a.source.origin === 'personal') ||
-            (b.source.votes ?? 0) - (a.source.votes ?? 0),
-        )
-        .slice(0, 8)
-        .map((e) => e.source.id)
-    else if (pane === 'year' && year !== null)
-      ids = (series?.byYear.get(year) ?? []).slice(0, 8).map((s) => s.id)
-    else if (active) ids = active.sources
-    else if (node) ids = node.posts.slice(0, 8).map((s) => s.id)
-    else if (lens !== 'all' && q.includes(lensNames[lens]))
-      ids = list.slice(0, 4).flatMap((i) => i.sources)
-    else
-      ids = q.includes(botContext.label)
-        ? (favoriteRegion?.posts ?? []).slice(0, 8).map((s) => s.id)
-        : []
+    const { id, anchorIds, label } = questionContext(q)
+    setBotTarget(botContext)
     showEvidence()
-    void chat.askQuestion(graph, q, contextual ? (selectedId ?? undefined) : undefined, ids)
+    void chat.askQuestion(graph, q, id, anchorIds, label)
   }
   function focusCitation(turn: ChatTurn, id: string) {
     showEvidence()
@@ -658,14 +584,13 @@ export default function Page() {
     if (pane === 'insights') showOverview()
   }
   function changeYear(next: number | null) {
-    chat.clear()
+    if (chat.markers.length || chat.turnKey !== undefined) chat.clear()
     setYear(next)
     setLocated(null)
     if (pane !== 'year' || next === null) setPane('insights')
     select(null)
     focus(null)
   }
-  const busyLabel = ['live', 'challenge'].includes(busy) ? progress : ''
   const warning = graph?.warnings?.length ?? 0
   const total = graph?.sources.length ?? 0
   return (
@@ -675,64 +600,6 @@ export default function Page() {
           <Mark />
           <span>MindScope</span>
           <small title="基于知乎收藏的个人脑图及知识管理助手">基于知乎收藏的个人脑图及知识管理助手</small>
-        </div>
-        <div
-          className="search-wrap"
-          onBlur={(e) => {
-            if (!e.currentTarget.contains(e.relatedTarget as Node | null))
-              setSearchOpen(false)
-          }}
-        >
-          <form
-            className="search-field"
-            onSubmit={(e) => {
-              e.preventDefault()
-              detect(query)
-            }}
-          >
-            <Icon name="search" size={16} />
-            <input
-              ref={search}
-              value={query}
-              maxLength={500}
-              aria-label="搜索问题或话题"
-              placeholder="输入问题或话题，对照收藏与知乎高赞回答"
-              onFocus={() => setSearchOpen(true)}
-              onChange={(e) => setQuery(e.target.value)}
-            />
-            <button type="submit" className="search-submit" disabled={!!busy || !query.trim()}>
-              推演
-            </button>
-          </form>
-          {searchOpen && (
-            <div className="search-pop">
-              <strong>
-                知乎热议与延伸问题
-                {user && suggestionStatus ? ' · ' + suggestionStatus : ''}
-              </strong>
-              {prompts.length ? (
-                prompts.slice(0, 4).map((p, index) => (
-                  <button
-                    key={p}
-                    onClick={() => {
-                      setQuery(p)
-                      detect(p)
-                    }}
-                  >
-                    <span className="search-rank">{index + 1}</span>
-                    <span>{p}</span>
-                    <Icon name="arrow" size={14} />
-                  </button>
-                ))
-              ) : (
-                <p>
-                  {user
-                    ? '暂无推荐问题，可直接输入你想了解的话题。'
-                    : '连接知乎后可读取热榜与个性化推荐。'}
-                </p>
-              )}
-            </div>
-          )}
         </div>
         <div className="header-tools">
           <button className="theme-toggle" title="切换浅色与深色模式" aria-label="切换浅色与深色模式"
@@ -803,28 +670,30 @@ export default function Page() {
                 if (event) setPeriod({start:event.month,months:1})
                 onSelect(id,'node')
               }}/> : <div className="atlas-viewport">
-              <Brain
-                theme={theme}
-                graph={graph}
-                layout={layout}
-                personalOnly={personalOnly}
-                lens={markerRows.length ? 'all' : lens}
-                view={view}
-                resetKey={resetKey}
-                year={cutoff}
-                citations={markerRows}
-                activeHighlight={highlight}
-                focusKey={markerRows.length ? chat.focusKey : locateKey}
-                selectedId={markerRows.length ? null : selectedId}
-                winningId={markerRows.length ? null : winner}
-                choice={choice}
-                focusId={highlight?.focusedId ?? (selectedId ? focusId : null)}
-                onSelect={(id, kind, level) => {
-                  const turn = markerRows.length && chat.turns.find(t => t.key === chat.turnKey)
-                  if (turn && turn.result?.citations.some(c => c.id === id)) focusCitation(turn, id)
-                  else onSelect(id, kind, true, level)
-                }}
-              />
+              <TimelinePosition subscribe={cursor.subscribe} read={readYear}>
+                {year => <Brain
+                  theme={theme}
+                  graph={graph}
+                  layout={layout}
+                  personalOnly={personalOnly}
+                  lens={markerRows.length ? 'all' : lens}
+                  view={view}
+                  resetKey={resetKey}
+                  year={timeline ? year : null}
+                  citations={markerRows}
+                  activeHighlight={highlight}
+                  focusKey={markerRows.length ? chat.focusKey : locateKey}
+                  selectedId={markerRows.length ? null : selectedId}
+                  winningId={markerRows.length ? null : winner}
+                  choice={choice}
+                  focusId={highlight?.focusedId ?? (selectedId ? focusId : null)}
+                  onSelect={(id, kind, level) => {
+                    const turn = markerRows.length && chat.turns.find(t => t.key === chat.turnKey)
+                    if (turn && turn.result?.citations.some(c => c.id === id)) focusCitation(turn, id)
+                    else onSelect(id, kind, true, level)
+                  }}
+                />}
+              </TimelinePosition>
             </div>}
             {busy === 'build' && (
               <div className="build-overlay" role="status">
@@ -836,23 +705,18 @@ export default function Page() {
           </div>
           {stage === 'brain' && <div className="stage-bottom">
             {graph ? (
-              <div className="stage-legend">
+              <div className="stage-legend" aria-label="脑图图例">
                 <span>
-                  <i className="dot private-dot" />
-                  我的收藏 <b>{personal}</b>
+                  <i className="region-swatch" aria-hidden="true">
+                    {['模型与学习', '市场与资本', '自然与实验'].map(region => (
+                      <i key={region} className="dot" style={{ background: domainColor(region, theme === 'dark') }} />
+                    ))}
+                  </i>
+                  不同颜色对应不同脑区
                 </span>
-                <span title="为对照分歧或补充新近进展自动关联的知乎高赞回答">
-                  <i className="dot community-dot" />
-                  知乎补充 <b>{total - personal}</b>
-                </span>
-                <span>
-                  <i className="dot signal-dot" />
-                  洞察信标
-                </span>
-                <span>
-                  <i className="dot active-dot" />
-                  当前聚焦
-                </span>
+                <span><i className="dot private-dot" aria-hidden="true" />实心点 · 我的收藏 <b>{personal}</b></span>
+                {!personalOnly && <span><i className="dot community-dot" aria-hidden="true" />空心环 · 知乎补充 <b>{total - personal}</b></span>}
+                <span><i className="insight-star" aria-hidden="true">✦</i>星标 · 分歧与关联 <b>{visibleInsights.length}</b></span>
               </div>
             ) : (
               <div className="stage-legend">
@@ -900,7 +764,7 @@ export default function Page() {
                   <button
                     className={'time-btn' + (timeline ? ' on' : '')}
                     aria-expanded={timeline}
-                    onClick={() => { setTimeline(!timeline); if (timeline && year !== null) changeYear(null) }}
+                    onClick={() => { setTimeline(!timeline); if (timeline && cursor.read() !== null) changeYear(null) }}
                   >
                     <Icon name="history" size={15} />
                     按年份回看
@@ -908,10 +772,12 @@ export default function Page() {
                 </div>
               )}
             </div>
-            {graph && timeline && (
-              <TimelineBar series={series} year={year} onYear={changeYear}
-                onOpen={() => { setPane('year'); select(null); setLocated(null); scrollPanelToTop(panel.current, true) }} />
-            )}
+            {graph && <div className="timeline-reveal" data-open={timeline} inert={!timeline} aria-hidden={!timeline}>
+              <TimelinePosition subscribe={cursor.subscribe} read={readYear}>
+                {year => <TimelineBar series={series} year={year} onYear={changeYear}
+                  onOpen={() => { setPane('year'); select(null); setLocated(null); scrollPanelToTop(panel.current, true) }} />}
+              </TimelinePosition>
+            </div>}
           </div>}
         </section>
 
@@ -944,12 +810,6 @@ export default function Page() {
             )}
           </div>
           <div className="panel-scroll" ref={panel}>
-            {busyLabel && (
-              <div className="work-status" role="status">
-                <span className="spinner" />
-                {busyLabel}
-              </div>
-            )}
             {error && (
               <div className="error-box" role="alert">
                 <span>{error}</span>
@@ -992,10 +852,11 @@ export default function Page() {
                 )}
               </div>
             ) : stage === 'time' && !single ? (
-              period && riverEvents.length ? <PeriodPanel theme={theme} period={period} events={riverEvents} onPost={id => onSelect(id,'node')} onLocate={riverLocate}/>
+              period && riverEvents.length ? <PeriodPanel theme={theme} period={period} events={riverEvents} onPost={id => onSelect(id,'node')} onLocate={riverLocate}
+                onAskPeriod={() => openKanshanFor(panelContext)} onAskPost={s => openKanshanFor(postContext(s))}/>
                 : <p className="lens-description">{riverEvents.length ? '选择时间轴上的阶段，回顾当时关注的话题。' : '当前范围没有带日期的原帖。'}</p>
-            ) : pane === 'year' && year !== null && series ? (
-              <YearPanel year={year} series={series} domain={s => layout.byId.get(s.id)?.domain ?? s.cluster}
+            ) : pane === 'year' && displayYear !== null && series ? (
+              <YearPanel year={displayYear} series={series} domain={s => layout.byId.get(s.id)?.domain ?? s.cluster}
                 onSelect={id => onSelect(id, 'node')} />
             ) : active ? (
               <>
@@ -1013,12 +874,7 @@ export default function Page() {
                   sources={available}
                   onOpen={id => onSelect(id, 'node')}
                   onLocate={locatePost}
-                  onAsk={() => askCollection('结合我的收藏，分析「' + active.title + '」的依据与适用边界。')}
-                  onChallenge={() =>
-                    detect(active.title, 'challenge', active.sources)
-                  }
-                  asking={chat.pending}
-                  busy={!!busy}
+                  onAsk={() => openKanshanFor(panelContext)}
                 />
               </>
             ) : single ? (
@@ -1028,13 +884,12 @@ export default function Page() {
                 onLocate={locatePost}
                 source={single}
                 domain={domainOf(layout.byId.get(single.id)?.domain)}
-                onProbe={() => detect(single.title, 'live', [single.id])}
-                busy={!!busy}
+                onAsk={() => openKanshanFor(postContext(single))}
               />
             ) : node ? (
               <NodeDetailPanel key={node.site.id} node={node} atlas={atlas} onNode={id => onSelect(id,'cluster',true)}
-                onPost={id => onSelect(id,'node',true)} onLocate={locatePost} busy={!!busy}
-                onProbe={s => detect(s.title,'live',[s.id])}/>
+                onPost={id => onSelect(id,'node',true)} onLocate={locatePost}
+                onAsk={() => openKanshanFor(panelContext)}/>
             ) : lens === 'all' ? (
               <OverviewPanel theme={theme} atlas={atlas} onNode={id => onSelect(id,'cluster',true)}
                 onPost={id => onSelect(id,'node',true)} onLocate={locatePost}/>
@@ -1069,7 +924,7 @@ export default function Page() {
                   暂无
                   {lensNames[lens]}
                 </h2>
-                <p>可以调整筛选、点击原帖，或在顶部输入问题。</p>
+                <p>可以调整筛选、点开原帖，或向刘看山提问。</p>
                 {warning > 0 && (
                   <button className="btn" onClick={showQuota}>
                     查看构建记录
@@ -1107,9 +962,13 @@ export default function Page() {
           )}
         </div>
       </footer>
-      <KanshanBot key={user?.uid ?? 'guest'} chat={chat} context={botContext} open={botOpen} onOpen={setBotOpen}
+      <KanshanBot key={user?.uid ?? 'guest'} chat={chat} context={botContext} open={botOpen} onOpen={open => { setBotTarget(null); setBotOpen(open) }}
         onAsk={askCollection} onFocus={focusCitation} onConnect={() => setDialog('oauth')}
-        onPreview={q => { if (graph && stage === 'brain') chat.preview(graph,q,selectedId ?? undefined) }}/>
+        onPreview={q => {
+          if (!graph || stage !== 'brain') return
+          const { id, anchorIds, label } = questionContext(q)
+          chat.preview(graph, q, id, anchorIds, label)
+        }}/>
       {notice && (
         <div className="toast" role="status">
           <Icon name="check" />

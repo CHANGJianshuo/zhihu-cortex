@@ -5,6 +5,7 @@ import { domainColor, type Domain, type Locus, type Theme } from '../lib/domains
 import type { Site } from './cortex-layout'
 import { relatedPosts } from '../lib/recommendations'
 import { practicalConflict, sourceYear } from '../lib/insight-lens'
+import KanshanButton from './KanshanButton'
 import { Icon } from './Icon'
 
 export const kinds = {
@@ -55,7 +56,7 @@ function Evidence({
             onClick={() => onLocate(source.id)}
             title="在脑图中定位原帖"
           >
-            <Icon name="cross" size={14} /> 定位脑图
+            <Icon name="cross" size={14} /> 脑图定位
           </button>
         )}
       </div>
@@ -137,7 +138,7 @@ export function Intro({
             [
               'library',
               '分区总览',
-              '左脑收纳技术与科学，右脑收纳商业与人文，每颗星点代表一篇真实回答。',
+              '不同颜色对应不同脑区。放大可依次查看子主题和回答标题。',
             ],
             [
               'sliders',
@@ -196,9 +197,6 @@ type PanelProps = RelatedProps & {
   setChoice: (i: number) => void
   onLocate: (id: string) => void
   onAsk: () => void
-  onChallenge: () => void
-  asking: boolean
-  busy: boolean
 }
 export function InsightPanel({
   graph,
@@ -208,11 +206,8 @@ export function InsightPanel({
   setChoice,
   onLocate,
   onAsk,
-  onChallenge,
   sources,
   onOpen,
-  asking,
-  busy,
 }: PanelProps) {
   const pair = i.sources.map((id) => graph.sources.find((s) => s.id === id))
   const locationOf = (s: Source) => {
@@ -366,8 +361,7 @@ export function InsightPanel({
         )}
       </section>
       <div className="panel-actions">
-        <button className="btn blue" disabled={busy || asking} onClick={onAsk}>让看山结合收藏分析</button>
-        <button className="btn" disabled={busy} onClick={onChallenge}>检索近 90 天知乎新讨论复核</button>
+        <KanshanButton onClick={onAsk} />
       </div>
       <RelatedAnswers context={i} sources={sources} onOpen={onOpen} onLocate={onLocate} />
     </div>
@@ -377,14 +371,12 @@ export function InsightPanel({
 export function SourcePanel({
   source,
   domain,
-  onProbe,
-  busy,
+  onAsk,
   sources, onOpen, onLocate,
 }: RelatedProps & {
   source: Source
   domain?: Domain
-  onProbe: () => void
-  busy: boolean
+  onAsk: () => void
 }) {
   const region = domain?.region ?? source.region
   const hemisphere = (domain?.side ?? source.side) === 'left' ? '左半球' : '右半球'
@@ -396,11 +388,8 @@ export function SourcePanel({
         {location} · {regionLabel && regionLabel !== source.cluster ? regionLabel + ' / ' : ''}
         {source.cluster}
       </div>
-      <Evidence source={source} full />
-      <button className="btn blue" disabled={busy} onClick={onProbe}>
-        <Icon name="pulse" />
-        查找这篇回答的相关分歧与补充
-      </button>
+      <Evidence source={source} full onLocate={onLocate} />
+      <KanshanButton onClick={onAsk} />
       <RelatedAnswers context={source} sources={sources} onOpen={onOpen} onLocate={onLocate} />
     </div>
   )
@@ -583,12 +572,10 @@ export function NodeDetailPanel({
   onNode,
   onPost,
   onLocate,
-  onProbe,
-  busy,
+  onAsk,
 }: ReaderProps & {
   node: AtlasNode
-  onProbe: (s: Source) => void
-  busy: boolean
+  onAsk: () => void
 }) {
   const [limit, setLimit] = useState(12)
   const major = (node.site.cluster && atlas.nodes.get(node.site.cluster.id)) || node
@@ -604,6 +591,7 @@ export function NodeDetailPanel({
         {years.length > 0 && ' · 内容年份 ' + first + (first === last ? '' : '–' + last)}
       </small>
       <p>{nodeSummary(node)}</p>
+      <KanshanButton onClick={onAsk} />
       <h3>下属子节点</h3>
       <div className="subnodes">
         <button aria-pressed={major === node} onClick={() => onNode(major.site.id)}>
@@ -630,9 +618,6 @@ export function NodeDetailPanel({
           查看更多回答（余 {node.posts.length - limit} 篇）
         </button>
       )}
-      <button className="btn region-probe" disabled={busy} onClick={() => onProbe(node.posts[0])}>
-        围绕该话题展开对照
-      </button>
     </section>
   )
 }

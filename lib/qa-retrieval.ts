@@ -14,7 +14,8 @@ function documentFrequencies(sources: Source[]) {
   frequencies.set(sources, counts)
   return counts
 }
-export function retrievalQuery(question: string, previous = '') {
+export function retrievalQuery(question: string, previous = '', topic = '') {
+  if (topic) return question.includes(topic) ? question : topic + ' ' + question
   const followUp = /这篇|这个|刚才|上面|上文|上述|提到|继续|这两|这几|这[些种]|第一步|先试哪一步|展开|第\s*[一二三四五六七八九十0-9]+\s*点|那我|精力有限|提前避开|还有哪些/.test(question)
   return previous && followUp ? previous + ' ' + question : question
 }
@@ -25,10 +26,12 @@ export function advisorSources(
   focusId?: string | null,
   previous = '',
   anchorIds: string[] = [],
+  contextLabel = '',
+  liveIds?: ReadonlySet<string>,
 ) {
   const query = question.trim()
   if (!query) return []
-  const subject = retrievalQuery(query, previous)
+  const subject = retrievalQuery(query, previous, contextLabel)
   const contextual = subject !== query || /这篇|结合|引用/.test(query)
   const inferred = classify(subject, '').cluster
   const counts = documentFrequencies(graph.sources)
@@ -45,7 +48,8 @@ export function advisorSources(
     (s) => s.id === focusId,
   )
   const insight = graph.insights.find((i) => i.id === focusId)
-  const linked = new Set([...(insight?.sources ?? []), ...anchorIds])
+  const linked = new Set([...(focus ? [focus.id] : []), ...(insight?.sources ?? []), ...anchorIds])
+  const recent = Date.now() / 1000 - 90 * 86400
   const candidates = []
   for (const s of graph.sources) {
     if (
@@ -80,7 +84,7 @@ export function advisorSources(
           ? 0.38
           : 0
     const history =
-      contextual && previous
+      contextual && !contextLabel && previous
         ? affinity(previous, s.title + body.slice(0, 100))
         : 0
     if (
@@ -94,8 +98,9 @@ export function advisorSources(
       similarity + topical * 0.7 + context * (contextual || linked.has(s.id) ? 1 : 0.12) + history
     if (relevance < (s.origin === 'personal' ? 0.24 : 0.32)) continue
     const score =
-      relevance * (s.origin === 'personal' ? 2.4 : 1) +
-      Math.min(10, Math.log1p(Math.max(0, s.votes ?? 0))) * (s.origin === 'personal' ? 0.018 : 0.085)
+      relevance +
+      Math.min(10, Math.log1p(Math.max(0, s.votes ?? 0))) * 0.06 +
+      ((s.edited ?? s.created ?? 0) >= recent ? 0.25 : 0)
     candidates.push({ s, score })
   }
   candidates.sort((a, b) => b.score - a.score || a.s.id.localeCompare(b.s.id))
@@ -109,12 +114,19 @@ export function advisorSources(
       return true
     })
     .map((c) => c.s)
-  // Keep the two sides of a selected insight available even when one is a community post.
-  const anchored = [...ranked.filter(s => linked.has(s.id)), ...ranked.filter(s => !linked.has(s.id))]
-  const saved = anchored.filter(s => s.origin === 'personal')
-  const extras = anchored.filter(s => s.origin !== 'personal')
-  const savedSlots = Math.max(4, 6 - extras.length)
-  return [...saved.slice(0, savedSlots), ...extras].slice(0, 6)
+  // Put explicit anchors first and reserve room for both kinds of evidence.
+  const ordered = [...ranked.filter(s => linked.has(s.id)), ...ranked.filter(s => !linked.has(s.id))]
+  const saved = ordered.filter(s => s.origin === 'personal')
+  const community = ordered.filter(s => s.origin === 'community')
+  const leaders = ordered.filter(s => s === saved[0] || s === community[0])
+  const reserved = new Set([...saved.slice(0, 2), ...community.slice(0, 2)])
+  const live = liveIds && ranked.find(s => liveIds.has(s.id))
+  if (live) reserved.add(live)
+  for (const s of ordered) {
+    if (reserved.size >= 8) break
+    reserved.add(s)
+  }
+  return [...leaders, ...ordered.filter(s => reserved.has(s) && !leaders.includes(s))]
 }
 export function highlightFor(
   posts: { id: string; domain: string; cluster: string }[],

@@ -61,6 +61,15 @@ function mount(render, hosts = {}) {
     useRef(value) {
       return slot(() => ({ current: value }))
     },
+    useSyncExternalStore(subscribe, read) {
+      const s = slot(() => ({}))
+      s.read = read
+      s.value = read()
+      hooks.useEffect(() => subscribe(() => {
+        if (!Object.is(s.value, s.read())) dirty = true
+      }), [subscribe])
+      return s.value
+    },
     useMemo(fn, deps) {
       const s = slot(() => ({}))
       if (changed(s, deps)) s.value = fn()
@@ -181,10 +190,8 @@ function atlasFixture() {
 }
 
 function checkBrainPalettes(graph) {
-  const { domainColor, domains, shellTint } = require('../lib/domains.ts')
-  const { CorticalLayer } = require('../components/anatomy/layer.ts')
+  const { domainColor } = require('../lib/domains.ts')
   const { CortexPainter } = require('../components/cortex-painter.ts')
-  const { transform } = require('../components/cortex-geometry.ts')
   const { makeLayout } = require('../components/cortex-layout.ts')
   const camera = { yaw: 0, pitch: Math.PI / 2, zoom: 1 }
   const fills = new Set(), outlines = new Set(), labels = []
@@ -199,34 +206,389 @@ function checkBrainPalettes(graph) {
   }, { get: (obj, key) => obj[key] ?? (() => {}) })
   document.createElement = () => ({ getContext: () => context, remove() {} })
   global.Path2D = class { moveTo() {} lineTo() {} arc() {} }
-  const layer = new CorticalLayer({ replaceChildren() {} })
   const painter = new CortexPainter(context)
   const layout = makeLayout(graph)
-  const view = transform(camera, 900, 560)
   let anchors
   for (const theme of ['light', 'dark', 'light']) {
     const dark = theme === 'dark'
     fills.clear()
     outlines.clear()
     labels.length = 0
-    layer.draw(view, 900, 560, 1, true, null, undefined, dark)
-    for (const d of domains) {
-      assert.ok(outlines.has(shellTint(domainColor(d.region, dark), dark)), theme + ' fibers in ' + d.region)
-    }
     painter.draw(900, 560, 1, camera, layout, { theme, view: 'top', lens: 'all', motion: false, time: 100 })
     assert.ok(fills.has(dark ? '#0B111E' : '#FFFFFF'))
-    assert.ok(fills.has(dark ? '#EEF7FF' : domainColor(layout.byId.get(graph.sources[0].id).domain)))
+    for (const site of layout.sites.filter(s=>s.kind==='node')) {
+      const color=domainColor(site.domain,dark)
+      assert.ok(site.personal ? fills.has(color) : outlines.has(color), theme+' answer marker in '+site.domain)
+    }
+    assert.ok(painter.scene.meshGroups.some(g=>g.edges.length && outlines.has(g.color)),theme+' mesh ink')
     assert.ok(outlines.has(dark ? 'rgba(6, 10, 15, 0.92)' : 'rgba(255, 255, 255, 0.95)'))
     assert.ok(labels.some(row => row[3] === (dark ? '#ECF2F8' : '#142238')))
     const positions = labels.map(row => row.slice(0, 3))
     if (anchors) assert.deepEqual(positions, anchors)
     anchors = positions
   }
-  layer.dispose()
 }
 
-async function checkAtlasUI(graph) {
-  const { TimelineBar } = require('../components/TimelineBar.tsx')
+function checkTemporalPlayback(graph, advance) {
+  const { CortexPainter, siteTemporal } = require('../components/cortex-painter.ts')
+  const { makeLayout } = require('../components/cortex-layout.ts')
+  const Brain = require('../components/Brain.tsx').default
+  const layout = makeLayout(graph, 'content')
+  const site = layout.byId.get(graph.sources[0].id)
+  const at = site.at
+  assert.equal(siteTemporal(site, at - 0.36), 0)
+  assert.ok(Math.abs(siteTemporal(site, at - 0.175) - 0.5) < 1e-9)
+  assert.equal(siteTemporal(site, at), 1)
+  assert.equal(siteTemporal({year: 2020}, 2021), 1)
+  assert.equal(siteTemporal({}, 2021), 0)
+  assert.equal(siteTemporal({}, null), 1)
+  assert.equal(siteTemporal({level: 1}, 2010), 1)
+
+  // Exercise real draw and pick paths with a fixed camera and successive fractional cutoffs.
+  const ctx = document.createElement('canvas').getContext('2d')
+  const painter = new CortexPainter(ctx)
+  const camera = {yaw: 1.2, pitch: -0.12, zoom: 1.02}
+  const state = {lens:'all', view:'global', motion:false, time:100, focusId:site.id}
+  const draw = cutoff => painter.draw(900, 560, 1, camera, layout, {...state, year:cutoff, temporalCutoff:cutoff})
+  draw(at)
+  const scene = painter.scene
+  const mark = scene.bySite.get(site)
+  const radius = mark.radius
+  const fiber = scene.fibers.find(f => f.from === mark && f.to.site.kind === 'cluster')
+  assert.ok(fiber)
+  draw(at - 0.175)
+  assert.equal(painter.scene, scene, 'Scrubbing must reuse the prepared geometry')
+  assert.ok(Math.abs(fiber.temporal - 0.5) < 1e-9 && mark.radius < radius)
+  assert.equal(painter.pick(mark.p.x, mark.p.y), site)
+  draw(at - 0.26)
+  assert.notEqual(painter.pick(mark.p.x, mark.p.y), site)
+  draw(at - 1)
+  assert.equal(fiber.temporal, 0)
+  assert.ok(!painter.placedLabels.some(label => label.site === site))
+  draw(null)
+  assert.equal(mark.temporal, 1)
+
+  // Drive the actual RAF loop to check damping, reset and reduced-motion behavior.
+  const originalDraw = CortexPainter.prototype.draw
+  const originalMedia = window.matchMedia
+  const originalObserver = global.IntersectionObserver
+  let cutoff, preference, mounted
+  const media = {matches:false, addEventListener(_, fn) { preference = fn }, removeEventListener() {}}
+  const canvas = target(900, 560)
+  canvas.getContext = () => ctx
+  let year = null
+  try {
+    window.matchMedia = () => media
+    global.IntersectionObserver = class { observe() {} disconnect() {} }
+    CortexPainter.prototype.draw = function(w,h,dpr,camera,layout,state) { cutoff = state.temporalCutoff }
+    mounted = mount(() => Brain({graph, layout, year, view:'global', lens:'all'}),
+      { canvas })
+    advance(1000)
+    assert.equal(cutoff, null)
+    year = at
+    mounted.update()
+    advance(1016)
+    assert.ok(cutoff > at && cutoff < layout.maxYear + 1.2)
+    const previous = cutoff
+    advance(1032)
+    assert.ok(cutoff < previous)
+    year = null
+    mounted.update()
+    for (let i = 1; i <= 70; i++) advance(1032 + 16*i)
+    assert.equal(cutoff, null)
+    media.matches = true
+    preference()
+    year = at - 0.1
+    mounted.update()
+    advance(2170)
+    assert.equal(cutoff, year)
+  } finally {
+    mounted?.unmount()
+    CortexPainter.prototype.draw = originalDraw
+    window.matchMedia = originalMedia
+    if (originalObserver) global.IntersectionObserver = originalObserver
+    else delete global.IntersectionObserver
+  }
+}
+
+// Validate the actual geometry used by the painter and pointer hit tests.
+function checkConnectome(layout, graph) {
+  const { domainOf } = require('../lib/domains.ts')
+  const { restingLayout } = require('../components/cortex-layout.ts')
+  const dot = (a, b) => a.reduce((n, x, i) => n + x * b[i], 0)
+  const d2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2
+  const part = (s) => [s.locus ?? 'cortex', s.side].join('/')
+  const members = layout.sites.filter((s) => s.kind === 'node')
+  assert.equal(members.length, graph.sources.length)
+  assert.equal(new Set(members.map((s) => s.id)).size, graph.sources.length)
+  const neighbors = new Map(layout.vertices.map((s) => [s, new Set()]))
+  for (const { from, to } of [...layout.meshEdges, ...layout.fibers]) {
+    if (!from.relay && !to.relay && !from.insight && !to.insight) {
+      neighbors.get(from).add(to)
+      neighbors.get(to).add(from)
+    }
+  }
+  for (const s of layout.vertices) {
+    assert.ok(Math.abs(Math.hypot(...s.normal) - 1) < 1e-8, 'unit outward normal')
+    if (s.relay) {
+      assert.ok(!layout.byId.has(s.id) && !s.label)
+      continue
+    }
+    assert.ok(neighbors.get(s).size >= 2, 'two distinct real neighbors for ' + s.id)
+    if (s.kind === 'node') assert.equal(s.cluster?.cluster?.level, 1)
+    if (!s.locus) {
+      const d = domainOf(s.domain)
+      assert.equal(s.side, d.side === 'left' ? -1 : 1)
+      assert.ok(
+        Math.hypot(s.u - d.u, s.v - d.v) < 1.0,
+        'cortical patch bounded about its own domain',
+      )
+      assert.ok(s.p[0] * s.side > 0)
+      assert.ok(Math.abs(s.u) <= 0.96 && s.v >= 0.04 && s.v <= 0.96)
+    }
+  }
+  for (const region of layout.sites.filter((s) => s.level === 1 && !s.locus)) {
+    const d = domainOf(region.domain)
+    const patch = members.filter((s) => s.cluster.cluster === region)
+    // The patch must occupy the end of the chart named by its domain.
+    const sum = patch.reduce((n, s) => n + (s.u - d.u) ** 2 + (s.v - d.v) ** 2, 0)
+    const flipped = patch.reduce((n, s) => n + (s.u + d.u) ** 2 + (s.v - (1 - d.v)) ** 2, 0)
+    assert.ok(sum < flipped, region.label + ' anatomical orientation')
+  }
+  let minSq = Infinity
+  members.forEach((a, i) => {
+    for (let j = 0; j < i; j++) {
+      const b = members[j]
+      if (a.locus === b.locus && a.side === b.side) minSq = Math.min(minSq, d2(a.p, b.p))
+    }
+  })
+  assert.ok(minSq >= 0.032 ** 2, 'minimum surface spacing ' + Math.sqrt(minSq))
+
+  const meshIds = new Map(layout.vertices.map((s, i) => [s, i]))
+  const key = (a, b) =>
+    Math.min(meshIds.get(a), meshIds.get(b)) * meshIds.size +
+    Math.max(meshIds.get(a), meshIds.get(b))
+  const full = new Set()
+  for (const [edges, personal] of [
+    [layout.meshEdges, false],
+    [layout.personalMeshEdges, true],
+  ]) {
+    const used = new Set()
+    const parts = new Map()
+    for (const s of layout.vertices) {
+      if (personal && (s.relay || (!s.level && !s.personal))) continue
+      const group = parts.get(part(s)) ?? []
+      group.push(s)
+      parts.set(part(s), group)
+    }
+    for (const edge of edges) {
+      const { from, to } = edge,
+        id = key(from, to)
+      assert.ok(from !== to && !used.has(id), 'unique undirected edge')
+      used.add(id)
+      if (personal) assert.ok([from, to].every((s) => !s.relay && (s.level || s.personal)))
+      if (edge.kind === 'vermis') {
+        assert.ok(
+          [from, to].every((s) => s.locus === 'cerebellum' && Math.abs(s.p[0]) < 0.14) &&
+            from.side !== to.side,
+        )
+        continue
+      }
+      assert.equal(part(from), part(to))
+      const length = d2(from.p, to.p)
+      assert.ok(length <= (from.locus ? 0.22 : 0.26) ** 2 && dot(from.normal, to.normal) > 0.25)
+      const mid = from.p.map((x, k) => (x + to.p[k]) / 2)
+      const blocked = parts
+        .get(part(from))
+        .some(
+          (s) =>
+            s !== from &&
+            s !== to &&
+            d2(s.p, mid) < (0.94 ** 2 * length) / 4 &&
+            dot(from.normal, s.normal) > 0.25,
+        )
+      assert.ok(!blocked, 'open Gabriel diameter')
+    }
+    if (personal)
+      assert.ok(
+        [...used].some((id) => !full.has(id)),
+        'personal mesh adds new local adjacencies',
+      )
+    else for (const id of used) full.add(id)
+  }
+  const vermis = layout.meshEdges.filter((e) => e.kind === 'vermis').length
+  assert.ok(vermis >= 3 && vermis <= 4)
+  assert.equal(layout.fibers.filter((e) => e.projection).length, 4)
+  const preview = restingLayout()
+  assert.ok(preview.preview && preview.vertices.length >= 400 && preview.vertices.length <= 440)
+  assert.equal(new Set(preview.vertices.map(part)).size, 5)
+  assert.ok(preview.meshEdges.length > preview.vertices.length)
+  assert.deepEqual(
+    preview.sites.filter((s) => s.kind === 'node'),
+    [],
+  )
+  console.log(
+    'PASS connectome, ' +
+      members.length +
+      ' answers, ' +
+      layout.meshEdges.length +
+      ' surface edges, ' +
+      layout.personalMeshEdges.length +
+      ' personal edges, minimum spacing ' +
+      Math.sqrt(minSq).toFixed(4),
+  )
+}
+
+function checkPaintedEdges(layout) {
+  const { CortexPainter } = require('../components/cortex-painter.ts')
+  const { transform } = require('../components/cortex-geometry.ts')
+  const { restingLayout } = require('../components/cortex-layout.ts')
+  const camera = { yaw: 1.2, pitch: -0.12, zoom: 1.02 }
+  const view = transform(camera, 900, 560)
+  const edge = layout.meshEdges.find(({ from, to }) =>
+    [from, to].every((s) => s.kind === 'node' && s.at != null && view.view(s.normal)[2] > 0.1),
+  )
+  assert.ok(edge, 'front-facing dated edge')
+  const a = view.project(edge.from.p),
+    b = view.project(edge.to.p)
+  const alpha = []
+  let x0,
+    y0,
+    onPath = false,
+    curves = 0
+  const context = new Proxy(
+    {
+      beginPath() {
+        onPath = false
+      },
+      moveTo(x, y) {
+        x0 = x
+        y0 = y
+      },
+      lineTo(x, y) {
+        if (x0 === a.x && y0 === a.y && x === b.x && y === b.y) onPath = true
+      },
+      stroke() {
+        if (onPath) alpha.push(this.globalAlpha)
+      },
+      bezierCurveTo() {
+        curves++
+      },
+      createLinearGradient() {
+        return { addColorStop() {} }
+      },
+      measureText(text) {
+        return { width: text.length * 8 }
+      },
+    },
+    { get: (obj, key) => obj[key] ?? (() => {}) },
+  )
+  const painter = new CortexPainter(context)
+  function draw(data, extra = {}) {
+    alpha.length = 0
+    curves = 0
+    painter.draw(900, 560, 1, camera, data, {
+      motion: false,
+      time: 0,
+      view: 'global',
+      lens: 'all',
+      ...extra,
+    })
+  }
+  draw(layout)
+  const full = Math.max(...alpha),
+    macro = curves
+  assert.ok(full > 0.08)
+  const endpoint = Math.max(edge.from.at, edge.to.at)
+  draw(layout, { temporalCutoff: endpoint - 0.175 })
+  assert.ok(Math.abs(Math.max(...alpha) / full - 0.5) < 0.07, 'half-visible real mesh stroke')
+  draw(layout, { temporalCutoff: endpoint - 0.36 })
+  assert.ok(
+    alpha.length <= 1 && alpha.every((opacity) => opacity <= 0.055),
+    'only the quiet silhouette remains',
+  )
+  camera.zoom = 1.38
+  draw(layout)
+  assert.ok(curves > macro, 'zoom reveals member spokes')
+  camera.zoom = 1.02
+  draw(layout, { selectedId: edge.from.cluster.id })
+  assert.ok(curves >= macro)
+  draw(restingLayout())
+  const nucleus = painter.scene.sites.find((m) => m.site.level === 1 && m.nz > 0)
+  assert.ok(
+    nucleus && curves > 0 && painter.pick(nucleus.p.x, nucleus.p.y) === undefined,
+    'guest connectome draws without synthetic posts',
+  )
+}
+
+// Record the labels that survived projection, ranking and collision checks.
+function checkSemanticZoom(graph) {
+  const { CortexPainter } = require('../components/cortex-painter.ts')
+  const { makeLayout } = require('../components/cortex-layout.ts')
+  const layout = makeLayout(graph)
+  checkConnectome(layout,graph)
+  checkPaintedEdges(layout)
+  const context = new Proxy({
+    createLinearGradient: () => ({ addColorStop() {} }),
+    measureText(text) {
+      const size = parseFloat(this.font.match(/([\d.]+)px/)[1])
+      return { width: Array.from(text).reduce((n, c) => n + (c.charCodeAt(0) < 128 ? 0.55 : 1) * size, 0) }
+    },
+  }, { get: (obj, key) => obj[key] ?? (() => {}) })
+  const shots = []
+  for (const [view, yaw, pitch] of [['global', 1.2, -0.12], ['top', 0, Math.PI / 2]]) {
+    const painter = new CortexPainter(context)
+    function draw(zoom, extra = {}) {
+      painter.draw(900, 560, 1, { yaw, pitch, zoom }, layout, {
+        view, lens: 'all', theme: 'light', motion: false, time: 100, ...extra,
+      })
+      return painter.placedLabels.map(box => box.site).filter(Boolean)
+    }
+    for (const zoom of [1.02, 1.159, 1.16, 1.38, 1.719, 1.72, 2.05]) {
+      const labels = draw(zoom)
+      const majors = labels.filter(s => s.level === 1).length
+      const topics = labels.filter(s => s.level === 2).length
+      const answers = labels.filter(s => s.kind === 'node').length
+      assert.ok(majors > 0, view + ' major regions at ' + zoom)
+      assert.ok(zoom < 1.16 ? topics === 0 : topics > 0, view + ' subtopics at ' + zoom)
+      if (zoom === 1.38) assert.ok(topics >= 8, view + ' has only ' + topics + ' mid-zoom subtopics')
+      assert.ok(zoom <= 1.72 ? answers === 0 : answers > 0, view + ' answer titles at ' + zoom)
+      if ([1.02, 1.38, 2.05].includes(zoom)) shots.push(view + ' ' + zoom + ' = ' + [majors, topics, answers].join('/'))
+    }
+    draw(1.02)
+    const back=painter.scene.sites.find(m=>m.site.kind==='node' && m.nz < -0.2)
+    assert.ok(back && Math.abs(back.front-0.11)<1e-9)
+    draw(2.05)
+    assert.ok(back.front<0.002 && painter.pick(back.p.x,back.p.y)!==back.site,'back face fades and cannot be picked')
+    assert.ok(painter.placedLabels.every(b=>!b.site || painter.scene.bySite.get(b.site).nz>=-0.10))
+    const front=painter.scene.sites.find(m=>m.site.kind==='node' && m.nz>0.5 && m.p.x>5 && m.p.x<895 && m.p.y>5 && m.p.y<555)
+    assert.ok(front && front.front>0.79 && painter.pick(front.p.x,front.p.y)===front.site)
+    draw(1.38,{personalOnly:true})
+    assert.equal(painter.scene.meshGroups.flatMap(g=>g.edges).length,layout.personalMeshEdges.length)
+    assert.ok(painter.scene.meshGroups.every(g=>g.edges.every(({a,b})=>[a,b].every(m=>m.site.level || m.site.personal))))
+    for (const zoom of [1.02, 1.38]) {
+      for (const site of [layout.sites.find(s => s.kind === 'node'), layout.sites.find(s => s.level === 2)]) {
+        assert.ok(draw(zoom, { hover: site }).includes(site), 'hover label at ' + zoom)
+        assert.ok(draw(zoom, { selectedId: site.id }).includes(site), 'selected label at ' + zoom)
+      }
+    }
+  }
+  console.log('PASS zoom, ' + graph.sources.length + ' sources (regions/subtopics/answers): ' + shots.join(', '))
+}
+
+function zoomFixture() {
+  const { domains } = require('../lib/domains.ts')
+  const { graph, sources } = atlasFixture()
+  const rows = domains.flatMap(d => Array.from({ length: 32 }, (_, i) => {
+    const id = d.region + '-' + i
+    return { ...sources[i % sources.length], id, title: '回答 ' + id, region: d.region, side: d.side,
+      cluster: '子主题' + (i % 8), votes: 100 * i }
+  }))
+  return { ...graph, sources: rows, insights: [] }
+}
+
+async function checkAtlasUI(graph, zoomGraph) {
+  const { TimelineBar, TimelinePosition, YearPanel } = require('../components/TimelineBar.tsx')
   const { timelineBasis, timelineYears } = require('../lib/insight-lens.ts')
   const { default: River, PeriodPanel, datedSources } = require('../components/TimelineRiver.tsx')
   const {
@@ -236,7 +598,8 @@ async function checkAtlasUI(graph) {
     guideFor,
   } = require('../components/KanshanBot.tsx')
   const { default: Chat, readMemory, recentHistory } = require('../components/CopilotChat.tsx')
-  const { OverviewPanel, NodeDetailPanel, InsightPanel } = require('../components/Panel.tsx')
+  const { OverviewPanel, NodeDetailPanel, InsightPanel, SourcePanel } = require('../components/Panel.tsx')
+  const KanshanButton = require('../components/KanshanButton.tsx').default
   const Brain = require('../components/Brain.tsx').default
   const Page = require('../app/page.tsx').default
   const original = new Map(
@@ -285,11 +648,23 @@ async function checkAtlasUI(graph) {
     },
   })
   try {
+    const brainFile=require('node:path').join(__dirname,'../components/Brain.tsx')
+    assert.doesNotMatch(require('node:fs').readFileSync(brainFile,'utf8'),/CorticalLayer|brain-anatomy/)
+    for (const [name, width, height] of [['kanshan-2d-full', 231, 320], ['kanshan-2d-avatar', 160, 160]]) {
+      const png = require('node:fs').readFileSync(require('node:path').join(__dirname, '../public', name + '.png'))
+      assert.equal(png.toString('ascii', 1, 4), 'PNG')
+      assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20), png[25]], [width, height, 6])
+    }
     checkBrainPalettes(graph)
+    checkTemporalPlayback(graph, time => frame(time))
+    // Supply a local cache path for a read-only run against a real collection.
+    checkSemanticZoom(zoomGraph ?? (process.env.ATLAS_CHECK_GRAPH
+      ? JSON.parse(require('node:fs').readFileSync(process.env.ATLAS_CHECK_GRAPH, 'utf8'))
+      : zoomFixture()))
     const series = timelineYears(graph.sources, timelineBasis(graph.sources))
     const bar = target(),
       track = target()
-    let year = null
+    let year = null, opened = 0
     const control = mount(
       () =>
         TimelineBar({
@@ -298,21 +673,47 @@ async function checkAtlasUI(graph) {
           onYear: (v) => {
             year = v
           },
-          onOpen() {},
+          onOpen() { opened++ },
         }),
       { 'timeline-bar': bar, 'year-track': track },
     )
     const slider = find(control.tree, (e) => e.props.role === 'slider').props
     slider.onPointerDown({ button: 0, currentTarget: track, pointerId: 1, clientX: 0 })
     assert.equal(year, series.minYear)
+    const end = series.maxYear + 0.999
+    slider.onPointerMove({ currentTarget: track, pointerId: 1, clientX: 221 })
+    assert.equal(year, series.minYear + (221 / 800) * (end - series.minYear))
+    assert.notEqual(year, Math.floor(year))
+    control.update()
+    const barHtml = html(control.tree)
+    assert.equal(barHtml.querySelector('.scrubber-thumb').getAttribute('style'), 'left:' + 100 * ((year - series.minYear) / (end - series.minYear)) + '%')
+    assert.equal(barHtml.querySelectorAll('.scrubber-tick').length, 2)
+    assert.ok(barHtml.querySelectorAll('.scrubber-tick').every(t => !t.textContent))
+    assert.doesNotMatch(barHtml.textContent, /全部年份|篇有日期|点击.*拖拽/)
+    find(control.tree, el => el.props.title === '在侧边栏查看当年列表').props.onClick()
+    assert.equal(opened, 1)
     slider.onPointerMove({ currentTarget: track, pointerId: 1, clientX: 800 })
-    assert.equal(year, series.maxYear)
+    assert.equal(year, end)
     control.update()
     assert.equal(bar.listeners.get('wheel').opts.passive, false)
-    assert.ok(bar.fire('wheel', { deltaX: -80 }).prevented)
-    assert.equal(year, series.maxYear - 1)
-    bar.fire('wheel', { deltaY: 90, timeStamp: 1500 })
-    bar.fire('wheel', { deltaY: 90, timeStamp: 1800 })
+    assert.ok(bar.fire('wheel', { deltaX: -2 }).prevented)
+    assert.equal(year, end - 2 * 0.0038 * (series.maxYear - series.minYear + 1))
+    const beforeWheel = year
+    bar.fire('wheel', { deltaY: -1, deltaMode: 1 })
+    assert.equal(year, beforeWheel - 1.25)
+    bar.fire('wheel', { deltaY: 1, deltaMode: 2 })
+    bar.fire('wheel', { deltaY: 1, deltaMode: 2 })
+    assert.equal(year, null)
+    slider.onKeyDown({key: 'Home', preventDefault() {}})
+    assert.equal(year, series.minYear)
+    control.update()
+    find(control.tree, el => el.props.role === 'slider').props.onKeyDown({key: 'ArrowRight', preventDefault() {}})
+    assert.equal(year, series.minYear + 1)
+    button(control.tree, '重置').props.onClick()
+    assert.equal(year, null)
+    control.update()
+    assert.match(html(control.tree).textContent, /2025 · 全部/)
+    slider.onKeyDown({key:'End', preventDefault() {}})
     assert.equal(year, null)
     control.unmount()
     assert.ok(!bar.listeners.has('wheel'))
@@ -404,13 +805,92 @@ async function checkAtlasUI(graph) {
     await idle()
     app.update()
     const bot = () => component(app.tree, Bot).props
-    const brain = () => component(app.tree, Brain).props
+    function playback(type) {
+      for (const el of elements(app.tree).filter(el => el.type === TimelinePosition)) {
+        const position = mount(() => TimelinePosition(el.props))
+        const child = position.tree
+        position.unmount()
+        if (child.type === type) return child.props
+      }
+      assert.fail('Missing timeline subscriber')
+    }
+    const brain = () => playback(Brain)
+    const yearToggle = () => button(app.tree, '按年份回看').props
+    assert.equal(yearToggle()['aria-expanded'], false)
+    assert.ok(find(app.tree, el => el.props.className === 'timeline-reveal').props.inert)
+    yearToggle().onClick()
+    app.update()
+    assert.equal(yearToggle()['aria-expanded'], true)
+    playback(TimelineBar).onYear(2021.25)
+    app.update()
+    const yearlyAtlas = component(app.tree, OverviewPanel).props.atlas
+    playback(TimelineBar).onYear(2021.85)
+    app.update()
+    assert.equal(component(app.tree, OverviewPanel).props.atlas, yearlyAtlas)
+    assert.equal(brain().year, 2021.85)
+    playback(TimelineBar).onOpen()
+    app.update()
+    assert.equal(component(app.tree, YearPanel).props.year, 2021)
+    assert.equal(bot().context.label, '2021 年')
+    yearToggle().onClick()
+    app.update()
+    assert.equal(brain().year, null)
+    assert.equal(yearToggle()['aria-expanded'], false)
+    function checkOpen(panel, kind, id, label, anchorIds, compact = false) {
+      bot().onOpen(false)
+      app.update()
+      const before = sent.length
+      const mounted = mount(() => panel.type(panel.props))
+      const action = find(mounted.tree, el => el.type === KanshanButton && !!el.props.compact === compact)
+      const control = KanshanButton(action.props)
+      assert.equal(html(control).querySelector('img').getAttribute('src'), '/kanshan-2d-avatar.png')
+      control.props.onClick()
+      mounted.unmount()
+      app.update()
+      assert.ok(bot().open)
+      assert.equal(bot().context.kind, kind)
+      assert.equal(bot().context.id, id)
+      assert.deepEqual(bot().context.anchorIds, anchorIds)
+      assert.ok(bot().chat.turns.length >= 8)
+      const dialog = html(React.createElement(Bot, bot())).querySelector('.bot-window')
+      assert.equal(dialog.querySelector('.bot-head img').getAttribute('src'), '/kanshan-2d-avatar.png')
+      assert.equal(dialog.querySelector('.bot-mini').getAttribute('src'), '/kanshan-2d-avatar.png')
+      assert.equal(dialog.querySelector('.bot-context').textContent, '当前围绕：' + label)
+      const chips = dialog.querySelectorAll('.bot-prompts button').map(el => el.textContent)
+      assert.deepEqual(chips, guideFor(bot().context).prompts)
+      assert.ok(chips.length >= 3 && chips.some(q => q.includes(label)))
+      assert.equal(sent.length, before)
+    }
+    function clickPrompt(index) {
+      const widget = mount(() => Bot(bot()))
+      const props = component(widget.tree, Chat).props
+      const chatWindow = mount(() => Chat(props))
+      button(chatWindow.tree, props.prompts[index]).props.onClick()
+      chatWindow.unmount()
+      widget.unmount()
+    }
     assert.equal(bot().chat.turns.length, 8)
     const toggleTheme = () => {
       button(app.tree, '切换浅色与深色模式').props.onClick()
       app.update()
       return document.documentElement.dataset.theme
     }
+    const topbar = html(find(app.tree, el => el.props.className === 'topbar'))
+    assert.ok(!topbar.querySelector('form') && !topbar.querySelector('input'))
+    assert.doesNotMatch(topbar.textContent, /推演|Ctrl K/i)
+    assert.equal(topbar.querySelectorAll('svg.brand-mark path').length, 2)
+    const legend = () => html(find(app.tree, el => el.props['aria-label'] === '脑图图例'))
+    const savedCount = graph.sources.filter(s => s.origin === 'personal').length
+    assert.deepEqual(legend().querySelectorAll('span').map(el => el.textContent.trim()), [
+      '不同颜色对应不同脑区', '实心点 · 我的收藏 ' + savedCount,
+      '空心环 · 知乎补充 ' + (graph.sources.length - savedCount), '✦星标 · 分歧与关联 ' + graph.insights.length,
+    ])
+    assert.equal(new Set(legend().querySelectorAll('.region-swatch i').map(dot => dot.getAttribute('style'))).size, 3)
+    button(app.tree, '仅看收藏').props.onClick()
+    app.update()
+    assert.ok(!legend().querySelector('.community-dot'))
+    button(app.tree, '仅看收藏').props.onClick()
+    app.update()
     assert.equal(brain().theme, 'light')
     assert.match(elementsText(find(app.tree, el => el.props.className === 'brand')), /MindScope基于知乎收藏的个人脑图及知识管理助手/)
     assert.equal(bot().context.kind, 'overview')
@@ -446,6 +926,10 @@ async function checkAtlasUI(graph) {
     detail = component(app.tree, NodeDetailPanel)
     assert.equal(bot().context.kind, 'node')
     assert.ok(html(detail).querySelector('.answer-excerpt'))
+    const child = detail.props.node
+    checkOpen(detail, 'node', child.site.id, child.site.label, child.posts.slice(0, 8).map(s => s.id))
+    bot().onOpen(false)
+    app.update()
     button(app.tree, '收藏时间轴').props.onClick()
     app.update()
     assert.ok(!elements(app.tree).some((e) => e.type === Brain || e.type === TimelineBar))
@@ -458,6 +942,21 @@ async function checkAtlasUI(graph) {
     assert.equal(component(app.tree, River).props.theme, 'light')
     const pp = component(app.tree, PeriodPanel)
     assert.equal(html(pp).querySelectorAll('.period-post').length, 2)
+    const periodPosts = pp.props.events.filter(e => Math.floor(e.month / 12) === 2021)
+    const periodIds = [...periodPosts].sort((a, b) => b.source.votes - a.source.votes).map(e => e.source.id)
+    checkOpen(pp, 'period', 'period-' + 2021 * 12 + '-12', '2021 年', periodIds)
+    const first = periodPosts[0].source
+    checkOpen(pp, 'post', first.id, first.title, [first.id], true)
+    const periodView = mount(() => PeriodPanel(pp.props))
+    button(periodView.tree, first.title).props.onClick()
+    app.update()
+    const sourcePanel = component(app.tree, SourcePanel)
+    assert.equal(sourcePanel.props.source.id, first.id)
+    assert.ok(html(sourcePanel).querySelector('.evidence-card .locate'))
+    checkOpen(sourcePanel, 'post', first.id, first.title, [first.id])
+    periodView.unmount()
+    bot().onOpen(false)
+    app.update()
     pp.props.onLocate(major.site.id)
     app.update()
     assert.equal(brain().focusId, major.site.id)
@@ -465,7 +964,8 @@ async function checkAtlasUI(graph) {
     app.update()
     component(app.tree, River).props.onPeriod({ start: 2021 * 12, months: 12 })
     app.update()
-    bot().onAsk(guideFor(bot().context).prompts[0])
+    checkOpen(component(app.tree, PeriodPanel), 'period', 'period-' + 2021 * 12 + '-12', '2021 年', periodIds)
+    clickPrompt(0)
     app.update()
     assert.ok(bot().open)
     assert.ok(brain().citations.length > 0)
@@ -496,11 +996,15 @@ async function checkAtlasUI(graph) {
     brain().onSelect(graph.insights[0].id, 'insight')
     app.update()
     const insight = component(app.tree, InsightPanel)
-    assert.match(renderToStaticMarkup(insight), /让看山结合收藏分析/)
-    insight.props.onAsk()
+    assert.equal(html(insight).querySelectorAll('.panel-actions button').length, 1)
+    const item = graph.insights[0]
+    checkOpen(insight, 'insight', item.id, item.title, item.sources)
+    clickPrompt(1)
     app.update()
     assert.equal(sent.length, 2)
     assert.equal(sent[1].focusId, graph.insights[0].id)
+    assert.deepEqual(sent[1].anchorIds, item.sources)
+    assert.equal(sent[1].topic, item.title)
     finish()
     await idle()
     app.update()
@@ -510,7 +1014,8 @@ async function checkAtlasUI(graph) {
       React.createElement(Chat, {
         chat: bot().chat,
         enabled: true,
-        prompts: ['下一个问题'],
+        prompts: guideFor(bot().context).prompts,
+        contextLabel: item.title,
         onAsk() {},
         onFocus() {},
         greeting: '你好',
@@ -538,8 +1043,11 @@ async function checkAtlasUI(graph) {
         },
       }),
     )
-    const badge = () => button(widget.tree, '看山助手').props
-    assert.match(renderToStaticMarkup(widget.tree), /白色北极狐/)
+    const badge = () => button(widget.tree, '问问看山').props
+    const mascot = () => find(widget.tree, el => el.props.className === 'kanshan-standing').props
+    assert.equal(mascot().src, '/kanshan-2d-full.png')
+    assert.equal(mascot().draggable, false)
+    assert.equal(mascot().style.transform, 'scaleX(-1)')
     button(widget.tree, '关闭本条提示').props.onClick()
     widget.update()
     assert.ok(!elements(widget.tree).some((e) => e.props.className === 'bot-tip'))
@@ -565,6 +1073,7 @@ async function checkAtlasUI(graph) {
     badge().onClick({ detail: 1 })
     widget.update()
     assert.equal(open, false)
+    assert.equal(mascot().style.transform, 'scaleX(1)')
     assert.deepEqual(JSON.parse(storage.getItem('zhicortex_kanshan_pos')), { x: 12, y: 12 })
     drag(badge(), 2, 2)
     badge().onClick({ detail: 1 })
@@ -572,12 +1081,12 @@ async function checkAtlasUI(graph) {
     assert.equal(open, true)
     drag(component(widget.tree, 'header').props, 4000, 4000)
     widget.update()
-    assert.deepEqual(JSON.parse(storage.getItem('zhicortex_kanshan_pos')), { x: 954, y: 698 })
+    assert.deepEqual(JSON.parse(storage.getItem('zhicortex_kanshan_pos')), { x: 948, y: 670 })
     win.innerWidth = 390
     win.innerHeight = 680
     win.fire('resize')
     widget.update()
-    assert.equal(badge().style.left, 320)
+    assert.equal(badge().style.left, 314)
     for (const [width, height] of [
       [390, 680],
       [320, 520],
@@ -602,9 +1111,9 @@ async function checkAtlasUI(graph) {
         )
         assert.ok(
           box.left + box.width <= anchor.x ||
-            box.left >= anchor.x + 58 ||
+            box.left >= anchor.x + 64 ||
             box.top + box.height <= anchor.y ||
-            box.top >= anchor.y + 58,
+            box.top >= anchor.y + 86,
         )
       }
     }
@@ -637,7 +1146,7 @@ async function checkAtlasUI(graph) {
     assert.equal(storage.getItem('zhicortex_kanshan_chat_reader'), null)
     app.unmount()
     console.log(
-      'PASS light/dark brain and river redraws, theme persistence, pan/zoom, year scrubber, ranked nodes, assistant memory and live pins',
+      'PASS light/dark brain and river redraws, theme persistence, pan/zoom, year scrubber, ranked nodes, official mascot, context prompts with prior memory, explicit ask and live pins',
     )
   } finally {
     for (const [k, v] of original) {

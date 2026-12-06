@@ -117,7 +117,7 @@ async function check(tmp) {
   const savedSeries=timelineYears(sources,'saved')
   const timeline=render(TimelineBar,{series:savedSeries,year:2020})
   assert.equal(timeline.split('role="slider"').length-1,1)
-  assert.match(timeline,/收藏年份 · 2020 年新增 2 篇 · 累计 2 篇/)
+  assert.match(timeline,/2020 年 · 2 篇/)
   const period=render(YearPanel,{series:savedSeries,year:2020,domain:s=>s.region})
   assert.match(period,/劳动与组织|职场与求职/)
   assert.doesNotMatch(period,/项目复盘与预算规划 1</)
@@ -125,24 +125,43 @@ async function check(tmp) {
   assert.equal(timelineBasis(batch),'content')
   assert.equal(timelineBasis([...batch,{...sources[9],saved:Date.UTC(2022,0,1)/1000}]),'content')
   const batchLayout = makeLayout({...graph,sources:batch,insights:[]})
+  const reversedLayout = makeLayout({...graph,sources:[...batch].reverse(),insights:[]})
+  for (const s of batch) {
+    const site=batchLayout.byId.get(s.id), reordered=reversedLayout.byId.get(s.id)
+    assert.deepEqual(site.p,reordered.p,'source positions survive a cache reordering')
+    assert.equal(site.cluster.id,reordered.cluster.id)
+    assert.ok(batchLayout.fibers.some(e=>e.from===site && e.to===site.cluster))
+  }
+  assert.equal(batchLayout.sites.filter(s=>s.kind==='node').length,batch.length)
+  assert.ok(batchLayout.vertices.some(s=>s.relay) && batchLayout.vertices.filter(s=>s.relay).every(s=>!batchLayout.byId.has(s.id)))
   assert.deepEqual(batch.map(s => batchLayout.byId.get(s.id).year), [2015,2021,2025,2013,2021,undefined])
+  const leap = {...batch[0], created:Date.UTC(2020, 6, 2)/1000}
+  const late = {...batch[1], created:Date.UTC(2020, 11, 31, 23, 59)/1000}
+  const paired = {...insight, sources:[leap.id, late.id]}
+  const datedLayout = makeLayout({...graph, sources:[leap, late], insights:[paired]}, 'content')
+  const firstSite = datedLayout.byId.get(leap.id), lastSite = datedLayout.byId.get(late.id)
+  assert.equal(firstSite.at, 2020.5)
+  assert.equal(lastSite.at, 2020.998)
+  assert.equal(firstSite.cluster.at, Math.min(...[firstSite, lastSite].filter(s => s.cluster === firstSite.cluster).map(s => s.at)))
+  assert.equal(datedLayout.byId.get(paired.id).at, lastSite.at)
+  assert.equal(batchLayout.byId.get(batch[5].id).at, undefined)
   for (const personalOnly of [false,true]) {
     const scoped = personalOnly ? batch.filter(s => s.origin === 'personal') : batch
     const series = timelineYears(scoped,'content')
     const bar = render(TimelineBar,{series,year:2021})
     assert.equal(series.minYear,personalOnly ? 2015 : 2013)
     assert.equal(series.maxYear,2025)
-    assert.match(bar,/left:0%/)
-    assert.match(bar,/left:100%/)
-    assert.match(bar, personalOnly ? /内容年份 · 2021 年 1 篇 · 累计 2 篇/ : /内容年份 · 2021 年 2 篇 · 累计 4 篇/)
+    assert.match(bar,/class="scrubber-thumb"/)
+    assert.match(bar, personalOnly ? /2021 年 · 2 篇/ : /2021 年 · 4 篇/)
     const detail = render(YearPanel,{series,year:2021,domain:s=>s.region})
     assert.match(detail,/2021 年的回答/)
     assert.equal(detail.split('class="region-source"').length-1, personalOnly ? 1 : 2)
     const all = render(TimelineBar,{series,year:null})
-    assert.match(all,personalOnly ? /共 3 篇/ : /5 篇有日期/)
+    assert.match(all, /2025 · 全部/)
+    assert.match(all, personalOnly ? /<small>3 篇/ : /<small>5 篇/)
   }
   const oneYear = timelineYears([batch[0]],'content')
-  assert.match(render(TimelineBar,{series:oneYear,year:null}),/left:50%/)
+  assert.match(render(TimelineBar,{series:oneYear,year:null}),/left:100%/)
   assert.equal(timelineYears([batch[5]],'content'),null)
 
   const {atlasOverview,OverviewPanel} = require('../components/Panel.tsx')
@@ -166,43 +185,103 @@ async function check(tmp) {
   }
   console.log('PASS recommendations, adaptive panels, saved/content timelines and brain years')
 
-  let searches=0
-  Zhihu.prototype.data=async endpoint=>{
-    assert.equal(endpoint,'/api/v1/content/zhihu_search')
+  let searches = 0
+  let items = []
+  let failSearch = false
+  let lastQuery
+  Zhihu.prototype.data = async (endpoint, params, ttl) => {
+    assert.equal(endpoint, '/api/v1/content/zhihu_search')
+    assert.equal(params.Count, 10)
+    assert.equal(ttl, 300000)
     searches++
-    return {Items:[{Url:'https://www.zhihu.com/answer/999',Title:'木工刨刀练习',
-      ContentText:'木工刨刀练习时，先检查木料的纹理，再观察薄木屑的厚度。'.repeat(4)}]}
+    lastQuery = params.Query
+    if (failSearch) throw Error('Offline search fixture')
+    return { Items: items }
   }
-  let citedRank = 3
-  let capturedHistory
-  Zhihu.prototype.model=async (prompt,_budget,_retry,validate)=>{
-    capturedHistory = JSON.parse(prompt.split('\n').at(-1)).history
-    assert.ok(!validate({answer:'没有引文'}))
-    assert.ok(!validate({answer:'错误引文[98]'}))
-    const marker = '[' + citedRank + ']'
-    const paragraph = '先把目标与可用条件写清楚，并记录决定背后的理由。执行后定期对照最初预期，检查哪些条件发生了变化，给下一次选择留下具体依据。'
-    const result={answer:paragraph + marker + paragraph + marker,keyTakeaways:['保留记录' + marker + '。','核对变化' + marker + '。'],
-      followUps:['参数是多少？','我应该优先记录什么？']}
-    assert.ok(validate(result))
-    assert.ok(!validate({...result,answer:result.answer.replaceAll(marker,'[98]')}))
-    assert.ok(!validate({...result,keyTakeaways:['没有来源编号','额外一条']}))
-    return result
+  let captured
+  let reply
+  Zhihu.prototype.model = async (prompt, _budget, _retry, validate) => {
+    captured = JSON.parse(prompt.split('\n').at(-1))
+    assert.ok(!validate(null))
+    assert.ok(!validate({answer: '太短'}))
+    assert.ok(!validate({answer: '作为一个人工智能，我无法提供答复。'}))
+    assert.ok(validate(reply))
+    return reply
+  }
+  async function askFixture(question, result, context = {}) {
+    reply = result
+    const res = await request('ask', { question, ...context })
+    assert.equal(res.status, 200)
+    return res.json()
   }
   const history = Array.from({length:8}, (_,i) => ({question:'问题'+i, answer:'回答'+i}))
-  const local=await (await request('ask',{question:'项目复盘与预算规划',history})).json()
-  assert.deepEqual(capturedHistory,history.slice(-6))
-  assert.ok(local.citations.length===1 && local.citations.every(c=>c.origin==='personal'))
-  assert.equal(local.citations[0].rank,1)
-  assert.match(local.answer,/\[1\]/)
-  assert.equal(local.keyTakeaways[0],'保留记录[1]。')
-  citedRank = 1
-  assert.equal(searches,0)
+  const short = '把预算和工期分开记录，再核对实际结果。'
+  const local = await askFixture('项目复盘与预算规划', {
+    answer: short + '【3】[99][0]',
+    keyTakeaways: ['先记预算（3）', '', '作为一个人工智能', '再核对工期(3)', '保留复盘记录[来源3]', '额外一条'],
+    followUps: ['参数是多少？','我应该优先记录什么？'],
+  }, {history})
+  assert.deepEqual(captured.history, history.slice(-6))
+  assert.equal(captured.evidence.length, 8)
+  assert.deepEqual(new Set(captured.evidence.map(e => e.origin)), new Set(['我的收藏', '知乎全站回答']))
+  assert.equal(searches, 0)
+  assert.equal(local.answer, short + '[1]')
+  assert.deepEqual(local.keyTakeaways, ['先记预算[1]', '再核对工期[1]', '保留复盘记录[1]'])
+  assert.equal(local.citations.length, 1)
+  assert.equal(local.citations[0].title, captured.evidence[2].title)
   assert.ok(!local.followUps.includes('参数是多少？'))
-  const extra=await (await request('ask',{question:'木工刨刀'})).json()
-  assert.equal(searches,1)
-  assert.ok(extra.citations.some(c=>c.id==='answer-999' && c.origin==='community'))
+
+  const recentTitle = '项目复盘与预算规划的新方法'
+  items = [{Url:'https://www.zhihu.com/answer/998', Title:recentTitle,
+    ContentText:short.repeat(5), LikeCount:9000, CreatedAt:Math.floor(Date.now()/1000)-30}]
+  const medium = short.repeat(8)
+  const combined = await askFixture('最近知乎有哪些新讨论？', {
+    answer: medium, keyTakeaways:['先核对记录。'],
+  }, {focusId: insight.id, topic: insight.title, anchorIds: insight.sources})
+  assert.ok(medium.length > 100 && medium.length < 250)
+  assert.ok(lastQuery.includes(insight.title))
+  assert.equal(searches, 1)
+  assert.ok(captured.evidence.some(e => e.title === recentTitle))
+  assert.ok(captured.evidence.some(e => e.origin === '我的收藏'))
+  assert.ok(captured.evidence.some(e => e.origin === '知乎全站回答' && e.title !== recentTitle))
+  assert.equal(combined.answer, medium)
+  assert.deepEqual(combined.citations.map(c => c.title), captured.evidence.slice(0, 3).map(e => e.title))
+  assert.deepEqual(combined.keyTakeaways, ['先核对记录。'])
+
+  items = [{Url:'https://www.zhihu.com/answer/999',Title:'木工刨刀练习',
+    ContentText:'木工刨刀练习时，先检查木料的纹理，再观察薄木屑的厚度。'.repeat(4)}]
+  const long = '木工刨刀练习时，先检查木料的纹理，再观察薄木屑的厚度。'.repeat(11)
+  assert.ok(long.length > 250)
+  const extra = await askFixture('木工刨刀', {answer: long + '[98]'})
+  assert.equal(searches, 2)
+  assert.equal(extra.answer, long)
+  assert.deepEqual(extra.keyTakeaways, [])
+  assert.deepEqual(extra.citations.map(c => c.id), ['answer-999'])
   assert.ok(extra.graph.sources.some(s=>s.id==='answer-999'))
+
+  failSearch = true
+  const greeting = await askFixture('你好呀', {answer:'你好呀，想一起看看你常收藏的话题吗？[1]'})
+  assert.equal(searches, 3)
+  assert.deepEqual(captured.evidence, [])
+  assert.ok(captured.topDomains.some(d => d.name === sources[0].region && d.count > 0))
+  assert.ok(captured.searchNote)
+  assert.deepEqual(greeting.citations, [])
+  assert.doesNotMatch(greeting.answer, /\[\d+\]/)
   assert.equal(await fs.readFile(graphFile,'utf8'),original)
+  // Each graph is separate from the read-only fixture used by the API route.
+  const { ask } = require('../lib/copilot.ts')
+  reply = {answer: short}
+  const stale = sources.map(s => ({...s, created: Date.UTC(2015, 0, 1) / 1000}))
+  for (const [name, rows] of [['few', sources.slice(0, 4)], ['stale', stale],
+    ['personal', sources.filter(s => s.origin === 'personal')]]) {
+    const id = 'retrieval-' + name
+    await writeCache(path.join(scope(id), 'graph.json'), {...graph, sources:rows})
+    const before = searches
+    const answer = await ask(id, undefined, '项目复盘与预算规划', '', [], [])
+    assert.equal(searches, before + 1)
+    assert.ok(answer.citations.length > 0)
+    assert.ok(captured.evidence.length > 0 && captured.searchNote)
+  }
   const {highlightFor}=require('../lib/qa-retrieval.ts')
   const layout=makeLayout(extra.graph)
   const mapped=extra.citations.map(c=>({ ...c, domain:layout.byId.get(c.id).domain,cluster:layout.byId.get(c.id).cluster.id }))
