@@ -8,17 +8,19 @@ import {
   useState,
 } from 'react'
 import Brain, { type BrainView } from '../components/Brain'
-import CopilotChat, { useCollectionChat } from '../components/CopilotChat'
+import { useCollectionChat } from '../components/CopilotChat'
+import KanshanBot, { guideFor, type BotContext } from '../components/KanshanBot'
+import TimelineRiver, { datedSources, PeriodPanel, periodTitle, type Period } from '../components/TimelineRiver'
 import { TimelineBar, YearPanel } from '../components/TimelineBar'
 import { OAuthForm } from '../components/OAuthForm'
 import { highlightFor } from '../lib/qa-retrieval'
 import Drawer from '../components/Drawer'
 import { Icon, Mark } from '../components/Icon'
-import { InsightPanel, Intro, kinds, SourcePanel } from '../components/Panel'
+import { atlasOverview, NodeDetailPanel, OverviewPanel, InsightPanel, Intro, kinds, SourcePanel } from '../components/Panel'
 import { makeLayout } from '../components/cortex-layout'
-import { domainOf } from '../lib/domains'
-import { matchesLens, practicalConflict, sourceYear, timelineBasis, timelineYears, type Lens } from '../lib/insight-lens'
-import type { Graph, Insight, Source } from '../lib/types'
+import { domainOf, type Theme } from '../lib/domains'
+import { lensNames, matchesLens, practicalConflict, sourceYear, timelineBasis, timelineYears, type Lens } from '../lib/insight-lens'
+import type { ChatTurn, Graph, Insight, Source } from '../lib/types'
 
 type User = {
   uid: string
@@ -34,14 +36,9 @@ type Quota = {
   RemainingQuota: number
   TotalQuota: number
 }
-const lenses: [Lens, string][] = [
-  ['all', '全部洞察'],
-  ['conflict', '观点分歧'],
-  ['detox', '时效更新'],
-  ['bridge', '跨界关联'],
-]
+const lenses = Object.entries(lensNames) as [Lens, string][]
 const lensDescriptions: Record<Lens, string> = {
-  all: '对照收藏中的观点、时效与跨领域联系。',
+  all: '查看脑区、话题与高赞回答。',
   conflict: '比较不同建议，找到适合当前处境的观点。',
   detox: '用近期讨论复核早期收藏的结论。',
   bridge: '在不同领域的回答里寻找共通规律。',
@@ -130,29 +127,58 @@ function scrollPanelToTop(panel: HTMLDivElement | null, revealOnMobile: boolean)
 }
 
 export default function Page() {
+  const [theme, setTheme] = useState<Theme>('light')
+  const [themeReady, setThemeReady] = useState(false)
+  useEffect(() => {
+    try {
+      if (localStorage.getItem('zhicortex_theme') === 'dark') setTheme('dark')
+    } catch { /* Storage can be unavailable in private browsing. */ }
+    setThemeReady(true)
+  }, [])
+  useEffect(() => {
+    if (!themeReady) return
+    document.documentElement.dataset.theme = theme
+    try {
+      localStorage.setItem('zhicortex_theme', theme)
+    } catch { /* The current tab can still switch themes. */ }
+  }, [theme, themeReady])
+
   const [user, setUser] = useState<User | null>(null),
     [configured, setConfigured] = useState(false)
   const [ready, setReady] = useState(false),
     [savedGraph, setGraph] = useState<Graph | null>(null)
-  const [supplements, setSupplements] = useState<Source[]>([])
+  const chat = useCollectionChat(user?.uid)
+  const [botOpen, setBotOpen] = useState(false)
+  const [selection, select] = useState<Selection | null>(null),
+    [choice, setChoice] = useState(0),
+    [focusId, focus] = useState<string | null>(null)
+  const supplements = useMemo(() => chat.turns.flatMap((t) => t.evidence ?? []), [chat.turns])
   const graph = useMemo(() => {
     if (!savedGraph || !supplements.length) return savedGraph
-    const known = new Set(savedGraph.sources.map(s => s.id))
-    return { ...savedGraph, sources: [...savedGraph.sources, ...supplements.filter(s => !known.has(s.id))] }
-  }, [savedGraph, supplements])
+    const known = new Set(savedGraph.sources.map((s) => s.id))
+    // An archived citation can be located after a refresh without adding old bookmarks to the overview.
+    const referenced = new Set(chat.markers.map((c) => c.id))
+    if (selection?.kind === 'node') referenced.add(selection.id)
+    const missing = supplements.filter((s) => {
+      if (!referenced.has(s.id) || known.has(s.id)) return false
+      known.add(s.id)
+      return true
+    })
+    return missing.length
+      ? { ...savedGraph, sources: [...savedGraph.sources, ...missing] }
+      : savedGraph
+  }, [savedGraph, supplements, chat.markers, selection])
   const [lens, setLens] = useState<Lens>('all'),
     [view, setView] = useState<BrainView>('global'),
     [resetKey, reset] = useState(0)
   const [personalOnly, setPersonalOnly] = useState(false)
   const [timeline, setTimeline] = useState(true),
     [selectedYear, setYear] = useState<number | null>(null)
-  const [pane, setPane] = useState<'insights' | 'chat' | 'year'>('insights')
-  const chat = useCollectionChat()
+  const [stage, setStage] = useState<'brain' | 'time'>('brain')
+  const [period, setPeriod] = useState<Period | null>(null)
+  const [pane, setPane] = useState<'insights' | 'year'>('insights')
   const [locateKey, bumpLocate] = useState(0)
   const [located, setLocated] = useState<string | null>(null)
-  const [selection, select] = useState<Selection | null>(null),
-    [choice, setChoice] = useState(0),
-    [focusId, focus] = useState<string | null>(null)
   const [query, setQuery] = useState(''),
     [searchOpen, setSearchOpen] = useState(false)
   const [suggestions, setSuggestions] = useState<{
@@ -171,6 +197,7 @@ export default function Page() {
     [progress, setProgress] = useState(''),
     [error, setError] = useState(''),
     [notice, setNotice] = useState('')
+  const stageElement = useRef<HTMLElement>(null)
   const search = useRef<HTMLInputElement>(null),
     panel = useRef<HTMLDivElement>(null),
     epoch = useRef(0),
@@ -184,7 +211,7 @@ export default function Page() {
   const year = selectedYear !== null && series
     ? Math.max(series.minYear, Math.min(selectedYear, series.maxYear))
     : null
-  const cutoff = timeline ? year : null
+  const cutoff = stage === 'brain' && timeline ? year : null
   const visibleSources = useMemo(() => {
     const sources = new Map<string, Source>()
     for (const s of scopedSources) {
@@ -218,35 +245,42 @@ export default function Page() {
     selection?.kind === 'node' ? visibleSources.get(selection.id) : null
   const region = selection?.kind === 'cluster' ? selection.id : null
   const layout = useMemo(() => makeLayout(graph, basis), [graph, basis])
-  const selectedHub = region ? layout.byId.get(region) : undefined
-  const isRegion = selectedHub?.level === 1
-  const locus = selectedHub?.locus
-  const membersOf = useCallback((id: string) => Array.from(visibleSources.values()).filter(s => {
-    const topic = layout.byId.get(s.id)?.cluster
-    return topic?.id === id || topic?.cluster?.id === id
-  }), [layout, visibleSources])
-  const members = useMemo(() => region ? membersOf(region) : [], [region, membersOf])
+  const available = useMemo(() => [...visibleSources.values()], [visibleSources])
+  const atlas = useMemo(() => atlasOverview(available, layout.byId), [available, layout])
+  const node = region ? atlas.nodes.get(region) : undefined
+  const riverEvents = useMemo(() => stage === 'time'
+    ? datedSources(scopedSources, basis, s => layout.byId.get(s.id)?.domain ?? s.region ?? s.cluster)
+    : [], [stage, scopedSources, basis, layout])
   const selectedId = active?.id ?? single?.id ?? region
   const selectedIndex = list.findIndex((i) => i.id === active?.id)
   const winner = active && practicalConflict(active) ? active.verdicts?.[choice]?.winner : null
   const personal =
     graph?.sources.filter((s) => s.origin === 'personal').length ?? 0
-  const available = useMemo(() => [...visibleSources.values()], [visibleSources])
-  const markerRows = pane === 'chat' ? chat.markers : []
-  const litIds = pane === 'chat' ? chat.highlight?.nodeIds ?? [] : located ? [located] : []
-  const lit = litIds.flatMap(id => {
-    const site = layout.byId.get(id)
-    return site ? [{id, domain: site.domain ?? '', cluster: site.cluster?.id ?? ''}] : []
-  })
-  const highlight = lit.length ? highlightFor(lit, pane === 'chat' ? chat.highlight?.focusedId : located) : null
-  const regionName = selectedHub?.label ?? region
-  const averageSavedYears = useMemo(() => {
-    const now = Date.now() / 1000
-    const ages = members.flatMap((s) =>
-      s.origin === 'personal' && s.saved && s.saved <= now ? [(now - s.saved) / 31557600] : [],
-    )
-    return ages.length ? (ages.reduce((a, b) => a + b, 0) / ages.length).toFixed(1) : null
-  }, [members])
+  const markerRows = chat.markers
+  const focused = markerRows.length ? chat.focused : located
+  const lit = (markerRows.length ? markerRows.map((c) => c.id) : located ? [located] : []).flatMap(
+    (id) => {
+      const site = layout.byId.get(id)
+      return site ? [{ id, domain: site.domain ?? '', cluster: site.cluster?.id ?? '' }] : []
+    },
+  )
+  const highlight = lit.length ? highlightFor(lit, focused) : null
+  const favoriteRegion = atlas.regions.reduce<typeof node>(
+    (best, r) => (!best || r.saved > best.saved ? r : best),
+    undefined,
+  )
+  function currentContext(): BotContext {
+    if (!user) return { kind: 'guest', label: '', personal }
+    if (!graph) return { kind: 'waiting', label: '', personal }
+    if (single) return { kind: 'post', label: single.title, id: single.id, personal }
+    if (stage === 'time' && period) return { kind: 'period', label: periodTitle(period), personal }
+    if (pane === 'year' && year !== null) return { kind: 'period', label: year + ' 年', personal }
+    if (node) return { kind: 'node', label: node.site.label, id: node.site.id, personal }
+    if (active) return { kind: 'insight', label: active.title, id: active.id, personal }
+    if (lens !== 'all' && stage === 'brain') return { kind: 'lens', label: lensNames[lens], personal }
+    return { kind: 'overview', label: favoriteRegion?.site.label ?? '收藏', personal }
+  }
+  const botContext = currentContext()
   const prompts =
     suggestions?.uid === user?.uid && suggestions
       ? suggestions.items
@@ -294,6 +328,8 @@ export default function Page() {
   const loadGraph = useCallback(
     (g: Graph) => {
       setGraph(g)
+      setStage('brain')
+      setPeriod(null)
       setLens('all')
       setTimeline(true)
       setPersonalOnly(false)
@@ -401,8 +437,9 @@ export default function Page() {
   function host() {
     void run('host', async () => {
       await api('/api/auth/host', {})
-      chat.reset()
-      setSupplements([])
+      chat.cancel()
+      setBotOpen(false)
+      setStage('brain')
       setPane('insights')
       setLocated(null)
       setGraph(null)
@@ -425,8 +462,9 @@ export default function Page() {
     void run('logout', async () => {
       await api('/api/auth/logout', {})
       epoch.current++
-      chat.reset()
-      setSupplements([])
+      chat.cancel()
+      setBotOpen(false)
+      setStage('brain')
       setPane('insights')
       setLocated(null)
       setGraph(null)
@@ -443,8 +481,7 @@ export default function Page() {
   }
   function sync() {
     setDialog(null)
-    chat.reset()
-    setSupplements([])
+    chat.cancel()
     void run('build', () => build(epoch.current))
   }
   function showQuota() {
@@ -480,10 +517,11 @@ export default function Page() {
           if (event.message) setProgress(event.message)
           if (event.graph && event.insight) {
             setGraph(event.graph)
-            setLens('all')
+            setStage('brain')
+            chat.clear()
+            setLens(event.insight.kind === 'live' ? 'conflict' : event.insight.kind)
             selectInsight(event.insight)
             setQuery(q)
-            if (personalOnly) chat.switchScope('personal', 'all')
             setPersonalOnly(false)
             setYear(null)
             setDialog(null)
@@ -493,10 +531,12 @@ export default function Page() {
     })
   }
   function changeLens(l: Lens) {
+    chat.clear()
     setLens(l)
     showOverview()
   }
   function cruise(direction: number) {
+    chat.clear()
     if (list.length)
       selectInsight(
         list[
@@ -506,8 +546,10 @@ export default function Page() {
       )
   }
   function onSelect(id: string, kind: Selection['kind'], revealPanel = false, level?: 1 | 2) {
+    chat.clear()
     setPane('insights')
     setLocated(null)
+    if (kind === 'cluster') setLens('all')
     if (kind === 'insight') {
       const i = graph?.insights.find((x) => x.id === id)
       if (i) {
@@ -516,39 +558,107 @@ export default function Page() {
       }
     } else {
       select({ kind, id, level })
+      bumpLocate(n => n + 1)
       focus(id)
       scrollPanelToTop(panel.current, revealPanel)
     }
   }
-  function openChat() {
-    setPane('chat')
+  function changeStage(next: 'brain' | 'time') {
+    if (next === stage) return
+    chat.clear()
+    setStage(next)
+    setPeriod(null)
+    showOverview()
+  }
+  function showPeriod(p: Period) {
+    setPeriod(p)
+    select(null)
+    setPane('insights')
+    scrollPanelToTop(panel.current, false)
+  }
+  function showEvidence() {
+    setBotOpen(true)
+    setStage('brain')
     setYear(null)
+    setPersonalOnly(false)
     setLocated(null)
-    setLens('all')
+    setPane('insights')
+    revealBrain()
+  }
+  function revealBrain() {
+    if (window.matchMedia('(max-width: 800px)').matches)
+      stageElement.current?.scrollIntoView({ block: 'start' })
   }
   function askCollection(q: string) {
-    if (!graph) return
-    openChat()
-    void chat.askQuestion(graph, q, personalOnly ? 'personal' : 'all', selectedId ?? undefined, additions => {
-      setSupplements(existing => {
-        const known = new Set(graph.sources.map(s => s.id))
-        for (const s of existing) known.add(s.id)
-        return [...existing, ...additions.filter(s => !known.has(s.id))]
-      })
-    })
+    if (!graph || !chat.ready || chat.pending) return
+    const previous = chat.turns.at(-1)?.result
+    const contextual =
+      guideFor(botContext).prompts.includes(q) ||
+      q.includes(botContext.label) ||
+      /这篇|这个话题|这一时期|两篇原帖/.test(q)
+    let ids: string[]
+    if (
+      previous &&
+      (previous.followUps.includes(q) || /那我|展开|第\s*[0-9一二三四五六]+\s*点/.test(q))
+    )
+      ids = previous.citations.map((c) => c.id)
+    else if (!contextual) ids = []
+    else if (single) ids = [single.id]
+    else if (stage === 'time' && period)
+      ids = riverEvents
+        .filter((e) => e.month >= period.start && e.month < period.start + period.months)
+        .sort(
+          (a, b) =>
+            Number(b.source.origin === 'personal') - Number(a.source.origin === 'personal') ||
+            (b.source.votes ?? 0) - (a.source.votes ?? 0),
+        )
+        .slice(0, 8)
+        .map((e) => e.source.id)
+    else if (pane === 'year' && year !== null)
+      ids = (series?.byYear.get(year) ?? []).slice(0, 8).map((s) => s.id)
+    else if (active) ids = active.sources
+    else if (node) ids = node.posts.slice(0, 8).map((s) => s.id)
+    else if (lens !== 'all' && q.includes(lensNames[lens]))
+      ids = list.slice(0, 4).flatMap((i) => i.sources)
+    else
+      ids = q.includes(botContext.label)
+        ? (favoriteRegion?.posts ?? []).slice(0, 8).map((s) => s.id)
+        : []
+    showEvidence()
+    void chat.askQuestion(graph, q, contextual ? (selectedId ?? undefined) : undefined, ids)
+  }
+  function focusCitation(turn: ChatTurn, id: string) {
+    showEvidence()
+    chat.activate(turn, id)
+  }
+  function riverLocate(id: string) {
+    const site = layout.byId.get(id)
+    if (!site) return
+    setStage('brain')
+    setYear(null)
+    setLens('all')
+    onSelect(site.id, site.kind, false, site.level)
+    revealBrain()
   }
   function locatePost(id: string) {
+    chat.clear()
+    if (stage === 'time') {
+      setStage('brain')
+      setYear(null)
+    }
     setLens('all')
     setLocated(id)
     focus(id)
-    bumpLocate(k => k + 1)
+    bumpLocate((k) => k + 1)
+    revealBrain()
   }
   function toggleScope() {
-    chat.switchScope(personalOnly ? 'personal' : 'all', personalOnly ? 'all' : 'personal')
+    chat.clear()
     setPersonalOnly(!personalOnly)
     if (pane === 'insights') showOverview()
   }
   function changeYear(next: number | null) {
+    chat.clear()
     setYear(next)
     setLocated(null)
     if (pane !== 'year' || next === null) setPane('insights')
@@ -563,8 +673,8 @@ export default function Page() {
       <header className="topbar">
         <div className="brand">
           <Mark />
-          <span>知屿</span>
-          <small>知乎直答 · 知识脑图</small>
+          <span>MindScope</span>
+          <small title="基于知乎收藏的个人脑图及知识管理助手">基于知乎收藏的个人脑图及知识管理助手</small>
         </div>
         <div
           className="search-wrap"
@@ -625,6 +735,11 @@ export default function Page() {
           )}
         </div>
         <div className="header-tools">
+          <button className="theme-toggle" title="切换浅色与深色模式" aria-label="切换浅色与深色模式"
+            aria-pressed={theme === 'dark'} onClick={() => setTheme(current => current === 'light' ? 'dark' : 'light')}>
+            <Icon name={theme === 'dark' ? 'sun' : 'moon'} size={15} />
+            {theme === 'dark' ? '浅色' : '深色'}
+          </button>
           <button
             className="quota-button"
             onClick={showQuota}
@@ -652,9 +767,13 @@ export default function Page() {
       </header>
 
       <div className="workspace">
-        <section className="stage" aria-label="三维知识脑图">
+        <section ref={stageElement} className="stage" aria-label={stage === 'time' ? '收藏时间轴' : '三维知识脑图'}>
           <div className="stage-heading">
             <h1>个人知识脑图</h1>
+            {graph && <div className="stage-switch" role="group" aria-label="图谱视图">
+              <button aria-pressed={stage === 'brain'} onClick={() => changeStage('brain')}><Icon name="cube"/> 三维脑图</button>
+              <button aria-pressed={stage === 'time'} onClick={() => changeStage('time')}><Icon name="history"/> 收藏时间轴</button>
+            </div>}
             <span className="atlas-meta">
               {busy === 'build' ? (
                 '正在同步知乎收藏…'
@@ -665,41 +784,48 @@ export default function Page() {
               )}
             </span>
           </div>
-          <div className="lens-toolbar" role="group" aria-label="洞察分类">
+          {stage === 'brain' ? <div className="lens-toolbar" role="group" aria-label="洞察分类">
             {lenses.map(([l, name]) => (
               <button
                 aria-pressed={lens === l}
                 key={l}
                 onClick={() => changeLens(l)}
               >
-                {name}{graph && <span className="lens-count">{lensCounts[l]}</span>}
+                {name}{graph && l !== 'all' && <span className="lens-count">{lensCounts[l]}</span>}
               </button>
             ))}
-          </div>
+          </div> : <div className="river-scope"><span>{basis === 'saved' ? '收藏年份' : '内容年份'} · {riverEvents.length.toLocaleString('zh-CN')} 篇有日期</span>
+            <button className={'time-btn' + (personalOnly ? ' on' : '')} aria-pressed={personalOnly} onClick={toggleScope}>仅看收藏</button></div>}
           <div className="atlas-area">
-            <div className="atlas-viewport">
+            {stage === 'time' ? <TimelineRiver theme={theme} events={riverEvents} selected={single?.id ?? null}
+              onPeriod={showPeriod} onPost={id => {
+                const event = riverEvents.find(e => e.source.id === id)
+                if (event) setPeriod({start:event.month,months:1})
+                onSelect(id,'node')
+              }}/> : <div className="atlas-viewport">
               <Brain
+                theme={theme}
                 graph={graph}
                 layout={layout}
                 personalOnly={personalOnly}
-                lens={lens}
+                lens={markerRows.length ? 'all' : lens}
                 view={view}
                 resetKey={resetKey}
                 year={cutoff}
                 citations={markerRows}
                 activeHighlight={highlight}
-                focusKey={pane === 'chat' ? chat.focusKey : locateKey}
-                selectedId={pane === 'chat' ? null : selectedId}
-                winningId={pane === 'chat' ? null : winner}
+                focusKey={markerRows.length ? chat.focusKey : locateKey}
+                selectedId={markerRows.length ? null : selectedId}
+                winningId={markerRows.length ? null : winner}
                 choice={choice}
-                focusId={highlight?.focusedId ?? (pane !== 'chat' && selectedId ? focusId : null)}
+                focusId={highlight?.focusedId ?? (selectedId ? focusId : null)}
                 onSelect={(id, kind, level) => {
-                  const turn = pane === 'chat' && chat.turns.find(t => t.key === chat.turnKey)
-                  if (turn && turn.result?.citations.some(c => c.id === id)) chat.activate(turn, id, true)
+                  const turn = markerRows.length && chat.turns.find(t => t.key === chat.turnKey)
+                  if (turn && turn.result?.citations.some(c => c.id === id)) focusCitation(turn, id)
                   else onSelect(id, kind, true, level)
                 }}
               />
-            </div>
+            </div>}
             {busy === 'build' && (
               <div className="build-overlay" role="status">
                 <div className="building-line" />
@@ -708,7 +834,7 @@ export default function Page() {
               </div>
             )}
           </div>
-          <div className="stage-bottom">
+          {stage === 'brain' && <div className="stage-bottom">
             {graph ? (
               <div className="stage-legend">
                 <span>
@@ -777,7 +903,7 @@ export default function Page() {
                     onClick={() => { setTimeline(!timeline); if (timeline && year !== null) changeYear(null) }}
                   >
                     <Icon name="history" size={15} />
-                    收藏时间轴
+                    按年份回看
                   </button>
                 </div>
               )}
@@ -786,16 +912,14 @@ export default function Page() {
               <TimelineBar series={series} year={year} onYear={changeYear}
                 onOpen={() => { setPane('year'); select(null); setLocated(null); scrollPanelToTop(panel.current, true) }} />
             )}
-          </div>
+          </div>}
         </section>
 
         <aside className="chamber">
           <div className="chamber-head">
-            <div className="pane-tabs" role="group" aria-label="右侧工作区">
-              <button aria-pressed={pane !== 'chat'} onClick={() => { setPane('insights'); chat.clear() }}>洞察对照</button>
-              <button aria-pressed={pane === 'chat'} disabled={!graph} onClick={openChat}>收藏问答</button>
-            </div>
-            {pane === 'chat' && highlight && <button className="link-control" onClick={chat.clear}>清除高亮</button>}
+            <span><Icon name={stage === 'time' ? 'history' : 'layers'}/>{single ? '原帖详情' :
+              stage === 'time' ? '时间轴阶段回顾' : pane === 'year' ? '按年份回看' : lensNames[lens]}</span>
+            {highlight && <button className="link-control" onClick={() => { chat.clear(); setLocated(null) }}>清除高亮</button>}
             {pane === 'insights' && active && (
               <div className="cruise">
                 <button
@@ -819,7 +943,7 @@ export default function Page() {
               </div>
             )}
           </div>
-          <div className={pane === 'chat' && graph ? 'panel-scroll chat-panel' : 'panel-scroll'} ref={panel}>
+          <div className="panel-scroll" ref={panel}>
             {busyLabel && (
               <div className="work-status" role="status">
                 <span className="spinner" />
@@ -839,8 +963,8 @@ export default function Page() {
               </div>
             )}
             {pane === 'insights' && (active || single || region) && (
-              <button className="overview-back" onClick={() => showOverview(true)}>
-                <Icon name="left" size={14} /> 返回洞察列表
+              <button className="overview-back" onClick={() => { chat.clear(); showOverview(true) }}>
+                <Icon name="left" size={14} /> {stage === 'time' ? '返回阶段回顾' : lens === 'all' ? '返回脑区总览' : '返回洞察列表'}
               </button>
             )}
             {!user ? (
@@ -867,12 +991,9 @@ export default function Page() {
                   </button>
                 )}
               </div>
-            ) : pane === 'chat' ? (
-              <CopilotChat chat={chat} sources={graph.sources} context={active?.title ?? single?.title}
-                personalOnly={personalOnly} onScope={toggleScope}
-                onAsk={askCollection}
-                onFocus={(turn, id, scroll) => chat.activate(turn, id, scroll)}
-                onPreview={q => chat.preview(graph, q, personalOnly, selectedId ?? undefined)} />
+            ) : stage === 'time' && !single ? (
+              period && riverEvents.length ? <PeriodPanel theme={theme} period={period} events={riverEvents} onPost={id => onSelect(id,'node')} onLocate={riverLocate}/>
+                : <p className="lens-description">{riverEvents.length ? '选择时间轴上的阶段，回顾当时关注的话题。' : '当前范围没有带日期的原帖。'}</p>
             ) : pane === 'year' && year !== null && series ? (
               <YearPanel year={year} series={series} domain={s => layout.byId.get(s.id)?.domain ?? s.cluster}
                 onSelect={id => onSelect(id, 'node')} />
@@ -892,7 +1013,7 @@ export default function Page() {
                   sources={available}
                   onOpen={id => onSelect(id, 'node')}
                   onLocate={locatePost}
-                  onAsk={() => askCollection('结合我的收藏，关于「' + active.title + '」，双方的依据和适用边界是什么？')}
+                  onAsk={() => askCollection('结合我的收藏，分析「' + active.title + '」的依据与适用边界。')}
                   onChallenge={() =>
                     detect(active.title, 'challenge', active.sources)
                   }
@@ -910,48 +1031,17 @@ export default function Page() {
                 onProbe={() => detect(single.title, 'live', [single.id])}
                 busy={!!busy}
               />
-            ) : region ? (
-              <div className="region-panel">
-                <div className="module-kicker">
-                  {locus === 'brainstem' ? (isRegion ? '脑干中枢' : '脑干话题')
-                    : locus === 'cerebellum' ? (isRegion ? '小脑中枢' : '小脑话题')
-                    : isRegion ? '知识脑区' : '细分话题'}
-                </div>
-                <h2>{regionName}</h2>
-                {isRegion && regionName !== selectedHub?.domain && <p>{selectedHub?.domain}</p>}
-                <p>
-                  {members.length} 篇回答
-                  {averageSavedYears !== null && ' · 平均收藏跨度 ' + averageSavedYears + ' 年'}
-                </p>
-                {!!members.length && (
-                  <button
-                    className="btn region-probe"
-                    disabled={!!busy}
-                    onClick={() =>
-                      detect(members[0].title, 'live', [members[0].id])
-                    }
-                  >
-                    <Icon name="pulse" />
-                    围绕该话题展开对照
-                  </button>
-                )}
-                {members.map((s) => (
-                  <button
-                    className="region-source"
-                    key={s.id}
-                    onClick={() => onSelect(s.id, 'node', true)}
-                  >
-                    <span>{s.title}</span>
-                    <Icon name="right" size={14} />
-                  </button>
-                ))}
-              </div>
+            ) : node ? (
+              <NodeDetailPanel key={node.site.id} node={node} atlas={atlas} onNode={id => onSelect(id,'cluster',true)}
+                onPost={id => onSelect(id,'node',true)} onLocate={locatePost} busy={!!busy}
+                onProbe={s => detect(s.title,'live',[s.id])}/>
+            ) : lens === 'all' ? (
+              <OverviewPanel theme={theme} atlas={atlas} onNode={id => onSelect(id,'cluster',true)}
+                onPost={id => onSelect(id,'node',true)} onLocate={locatePost}/>
             ) : list.length ? (
               <section className="insight-overview" aria-label="洞察列表">
                 <h2>
-                  {lens === 'all'
-                    ? '全部洞察'
-                    : lenses.find(([l]) => l === lens)?.[1]}
+                  {lensNames[lens]}
                   <span>{list.length} 处</span>
                 </h2>
                 <p className="lens-description">{lensDescriptions[lens]}</p>
@@ -960,7 +1050,7 @@ export default function Page() {
                     <li key={i.id} data-kind={i.kind}>
                       <button
                         className="region-source"
-                        onClick={() => selectInsight(i, true)}
+                        onClick={() => onSelect(i.id, 'insight', true)}
                       >
                         <span>
                           {i.title}
@@ -977,9 +1067,7 @@ export default function Page() {
                 <Icon name="layers" size={24} />
                 <h2>
                   暂无
-                  {lens === 'all'
-                    ? '可见洞察'
-                    : lenses.find((l) => l[0] === lens)?.[1]}
+                  {lensNames[lens]}
                 </h2>
                 <p>可以调整筛选、点击原帖，或在顶部输入问题。</p>
                 {warning > 0 && (
@@ -996,7 +1084,7 @@ export default function Page() {
       <footer className="statusbar">
         <div>
           <i className={'status-light ' + (graph ? 'online' : '')} />
-          <span>拖动旋转 · 滚轮缩放 · 点击星点或脑区查看原帖</span>
+          <span>{stage === 'time' ? '拖动平移 · 滚轮缩放 · 点击时间节点查看原帖' : '拖动旋转 · 滚轮缩放 · 点击星点或脑区查看原帖'}</span>
         </div>
         <div>
           {graph ? (
@@ -1019,6 +1107,9 @@ export default function Page() {
           )}
         </div>
       </footer>
+      <KanshanBot key={user?.uid ?? 'guest'} chat={chat} context={botContext} open={botOpen} onOpen={setBotOpen}
+        onAsk={askCollection} onFocus={focusCitation} onConnect={() => setDialog('oauth')}
+        onPreview={q => { if (graph && stage === 'brain') chat.preview(graph,q,selectedId ?? undefined) }}/>
       {notice && (
         <div className="toast" role="status">
           <Icon name="check" />
@@ -1044,7 +1135,7 @@ export default function Page() {
               </div>
               <h3>授权你的知乎账号</h3>
               <p>
-                使用应用凭证前往知乎授权，连接后即可查看你的收藏脑图。
+                授权后，MindScope 会用你的知乎收藏生成个人脑图。
               </p>
               <OAuthForm key={savedAppId} configured={configured} savedAppId={savedAppId} callbackUrl={callbackUrl} busy={!!busy} login={login} />
               {error && <p className="inline-error" role="alert">{error}</p>}

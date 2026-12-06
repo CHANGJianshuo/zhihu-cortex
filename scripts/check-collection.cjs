@@ -88,18 +88,8 @@ async function check(tmp) {
   }
   console.log('PASS OAuth paste, origin, credentials, cookies, state, token errors and exact UID')
 
-  const sources = Array.from({length: 13}, (_,i) => ({
-    id:'answer-'+i, url:'https://www.zhihu.com/question/1/answer/'+i, author:'作者'+i, headline:'',
-    title:'项目复盘与预算规划 '+i, text:('项目复盘时先记录原始预算和进度，再比较真实结果和原本预期。').repeat(3),
-    origin:i%3===0?'personal':'community', side:'right', region:'劳动与组织', cluster:'项目复盘',
-    votes:4000+i, created:Math.floor(Date.now()/1000)-86400,
-    saved:i%3===0?Date.UTC(2020+i%4,2,1)/1000:undefined,
-  }))
-  const insight={id:'c',kind:'conflict',sources:[sources[0].id,sources[1].id],title:'该如何安排项目预算？',
-    quotes:[sources[0].text.slice(0,18),sources[1].text.slice(0,25)],bias:'两位作者来自不同岗位。',explanation:'两方对预算优先级判断不同。',
-    variables:[{label:'项目规模',options:['大','小']},{label:'时间预算',options:['充足','有限']}],
-    verdicts:Array.from({length:4},()=>({winner:sources[0].id,reason:'资源充足',action:'记录结果'}))}
-  const graph={sources,insights:[insight],warnings:[],provenance:[],prompts:[],builtAt:new Date().toISOString()}
+  const { atlasFixture, checkAtlasUI } = require('./check-atlas-ui.cjs')
+  const { graph, sources, insight, batch } = atlasFixture()
   const graphFile = path.join(scope(uid),'graph.json')
   await writeCache(graphFile,graph)
   const original=await fs.readFile(graphFile,'utf8')
@@ -132,17 +122,8 @@ async function check(tmp) {
   assert.match(period,/劳动与组织|职场与求职/)
   assert.doesNotMatch(period,/项目复盘与预算规划 1</)
 
-  const jan = year => Date.UTC(year, 0, 1) / 1000
-  const batch = [
-    { ...sources[0], saved:jan(2025), created:jan(2015), edited:jan(2020) },
-    { ...sources[3], saved:jan(2025), created:undefined, edited:jan(2021) },
-    { ...sources[6], saved:jan(2025), created:undefined },
-    { ...sources[1], created:jan(2013) },
-    { ...sources[4], created:jan(2021) },
-    { ...sources[2], created:undefined },
-  ]
   assert.equal(timelineBasis(batch),'content')
-  assert.equal(timelineBasis([...batch,{...sources[9],saved:jan(2022)}]),'content')
+  assert.equal(timelineBasis([...batch,{...sources[9],saved:Date.UTC(2022,0,1)/1000}]),'content')
   const batchLayout = makeLayout({...graph,sources:batch,insights:[]})
   assert.deepEqual(batch.map(s => batchLayout.byId.get(s.id).year), [2015,2021,2025,2013,2021,undefined])
   for (const personalOnly of [false,true]) {
@@ -164,16 +145,13 @@ async function check(tmp) {
   assert.match(render(TimelineBar,{series:oneYear,year:null}),/left:50%/)
   assert.equal(timelineYears([batch[5]],'content'),null)
 
-  const CopilotChat = require('../components/CopilotChat.tsx').default
-  const citations = sources.slice(0,3).map((s,i) => ({ ...s,rank:i+1,quote:s.text }))
-  const turn = { key:1,question:'如何复盘？',result:{ answer:'比较三篇原帖[1][2][3]。',keyTakeaways:[],followUps:[],citations } }
-  const markup = render(CopilotChat,{ sources,chat:{turns:[turn]} })
-  const { parse } = require('next/dist/compiled/node-html-parser')
-  const chat = parse(markup)
-  const messages = chat.querySelector('.chat-messages')
-  assert.equal(messages.querySelectorAll('.chat-source').length,3)
-  assert.equal(messages.querySelector('form'),null)
-  assert.ok(messages.parentNode.querySelector('.chat-footer > .chat-compose'))
+  const {atlasOverview,OverviewPanel} = require('../components/Panel.tsx')
+  const atlas = atlasOverview(sources,makeLayout(graph).byId)
+  const {parse} = require('next/dist/compiled/node-html-parser')
+  const top = parse(render(OverviewPanel,{atlas})).querySelectorAll('.ranked-answers .zh-vote')
+  assert.equal(top.length,10)
+  assert.deepEqual(top.map(el => Number(el.textContent.replace(/\D/g,''))),sources.map(s => s.votes).sort((a,b) => b-a).slice(0,10))
+  await checkAtlasUI({ ...graph, sources:batch, insights:[insight] })
   const { infer }=require('../lib/mining.ts')
   for(const kind of ['live','conflict']) {
     const row={p:0,title:legal.title,why:legal.explanation,bias:legal.bias,q:legal.quotes,rule:legal.rule}
@@ -186,7 +164,7 @@ async function check(tmp) {
     assert.equal(parsed.rule,legal.rule)
     assert.equal(parsed.variables,undefined)
   }
-  console.log('PASS recommendations, adaptive panels, saved/content timelines, brain years and separate chat footer')
+  console.log('PASS recommendations, adaptive panels, saved/content timelines and brain years')
 
   let searches=0
   Zhihu.prototype.data=async endpoint=>{
@@ -196,17 +174,23 @@ async function check(tmp) {
       ContentText:'木工刨刀练习时，先检查木料的纹理，再观察薄木屑的厚度。'.repeat(4)}]}
   }
   let citedRank = 3
-  Zhihu.prototype.model=async (_prompt,_budget,_retry,validate)=>{
+  let capturedHistory
+  Zhihu.prototype.model=async (prompt,_budget,_retry,validate)=>{
+    capturedHistory = JSON.parse(prompt.split('\n').at(-1)).history
     assert.ok(!validate({answer:'没有引文'}))
     assert.ok(!validate({answer:'错误引文[98]'}))
     const marker = '[' + citedRank + ']'
-    const result={answer:'先记录目标，再对照结果' + marker + '。',keyTakeaways:['保留记录' + marker + '。'],
+    const paragraph = '先把目标与可用条件写清楚，并记录决定背后的理由。执行后定期对照最初预期，检查哪些条件发生了变化，给下一次选择留下具体依据。'
+    const result={answer:paragraph + marker + paragraph + marker,keyTakeaways:['保留记录' + marker + '。','核对变化' + marker + '。'],
       followUps:['参数是多少？','我应该优先记录什么？']}
     assert.ok(validate(result))
+    assert.ok(!validate({...result,answer:result.answer.replaceAll(marker,'[98]')}))
+    assert.ok(!validate({...result,keyTakeaways:['没有来源编号','额外一条']}))
     return result
   }
-  const qa=async (question,personalOnly)=>request('ask',{question,personalOnly})
-  const local=await (await qa('项目复盘与预算规划',false)).json()
+  const history = Array.from({length:8}, (_,i) => ({question:'问题'+i, answer:'回答'+i}))
+  const local=await (await request('ask',{question:'项目复盘与预算规划',history})).json()
+  assert.deepEqual(capturedHistory,history.slice(-6))
   assert.ok(local.citations.length===1 && local.citations.every(c=>c.origin==='personal'))
   assert.equal(local.citations[0].rank,1)
   assert.match(local.answer,/\[1\]/)
@@ -214,9 +198,7 @@ async function check(tmp) {
   citedRank = 1
   assert.equal(searches,0)
   assert.ok(!local.followUps.includes('参数是多少？'))
-  assert.equal((await qa('木工刨刀',true)).status,502)
-  assert.equal(searches,0)
-  const extra=await (await qa('木工刨刀',false)).json()
+  const extra=await (await request('ask',{question:'木工刨刀'})).json()
   assert.equal(searches,1)
   assert.ok(extra.citations.some(c=>c.id==='answer-999' && c.origin==='community'))
   assert.ok(extra.graph.sources.some(s=>s.id==='answer-999'))
@@ -227,7 +209,7 @@ async function check(tmp) {
   const lit=highlightFor(mapped,mapped[0].id)
   assert.equal(lit.focusedId,mapped[0].id)
   assert.deepEqual(lit.domains,[...new Set(mapped.map(c=>c.domain))])
-  console.log('PASS scoped Q&A, model validation, external citations and read-only graph')
+  console.log('PASS unified Q&A, six-turn context, model validation, supplemental citations and read-only graph')
 }
 ;(async()=>{
   const tmp = await fs.mkdtemp(path.join(os.tmpdir(),'zhiyu-collection-check-'))

@@ -24,7 +24,6 @@ export interface Site {
   side: number
   locus?: Locus
   domain?: string
-  color?: string
   year?: number
   phase?: number
   personal?: boolean
@@ -35,7 +34,6 @@ export interface Site {
 export interface Fiber {
   projection?: boolean
   domain?: string
-  color?: string
   from: Site
   to: Site
   controls: [Vec, Vec, Vec, Vec]
@@ -112,7 +110,6 @@ function bundle(
     ),
     stem,
     domain: from.domain,
-    color: from.color,
   }
 }
 function insightFiber(
@@ -282,7 +279,6 @@ export function makeLayout(graph: Graph | null, basis = timelineBasis(graph?.sou
         p: surface(domainOf(name)?.u ?? u, domainOf(name)?.v ?? v, side, 0.66),
         label: domainOf(name)?.name ?? name,
         domain: name,
-        color: domainOf(name)?.color,
         side,
         level: 1,
       }
@@ -306,7 +302,6 @@ export function makeLayout(graph: Graph | null, basis = timelineBasis(graph?.sou
         p: surface(u, v, side, 0.69),
         label: group[0].cluster,
         domain: region,
-        color: domain?.color,
         side,
         level: 2,
         cluster: regions.get(region),
@@ -375,7 +370,6 @@ export function makeLayout(graph: Graph | null, basis = timelineBasis(graph?.sou
           kind: 'node',
           label: src.title,
           domain: region,
-          color: domain?.color,
           p,
           year,
           side: src.side === 'left' ? -1 : 1,
@@ -410,7 +404,6 @@ export function makeLayout(graph: Graph | null, basis = timelineBasis(graph?.sou
     const common = {
       locus: domain.locus,
       domain: domain.region,
-      color: domain.color,
     }
     const hub: Site = {
       ...common,
@@ -534,7 +527,6 @@ export function makeLayout(graph: Graph | null, basis = timelineBasis(graph?.sou
       domain: a.domain,
       locus:
         insight.kind !== 'live' && a.locus === b.locus ? a.locus : undefined,
-      color: a.color,
       side: a.side,
       insight,
     }
@@ -569,10 +561,10 @@ export function focusAngles(p: Vec) {
 
 // The signed-out preview uses the same gyral positions and local routing as the graph.
 function restingLayout() {
-  const nuclei: { locus?: Locus; p: Vec; color: string; radius: number }[] = []
+  const nuclei: { locus?: Locus; p: Vec; region: string; radius: number }[] = []
   const tracts: {
     controls: Fiber['controls']
-    colors: [string, string]
+    regions: [string, string]
     callosal: boolean
     locus?: Locus
     projection?: boolean
@@ -587,13 +579,13 @@ function restingLayout() {
         0.985,
       )
       const core = surface(domain.u, domain.v, side, 0.69)
-      const colors: [string, string] = [domain.color, domain.color]
+      const regions: [string, string] = [domain.region, domain.region]
       tracts.push({
         controls: linkControls(anchor, core, tangent),
-        colors,
+        regions,
         callosal: false,
       })
-      nuclei.push({ p: core, color: domain.color, radius: 2.15 })
+      nuclei.push({ p: core, region: domain.region, radius: 2.15 })
       for (let j = 0; j < 6; j++) {
         const angle = 2 * Math.PI * unit((j + 1) * 0.618 + i * 0.414)
         const radius = 0.16 + 0.16 * unit(0.29 + j * 0.381 + i * 0.17)
@@ -608,10 +600,10 @@ function restingLayout() {
         )
         tracts.push({
           controls: linkControls(tip.p, core, tip.tangent),
-          colors,
+          regions,
           callosal: false,
         })
-        nuclei.push({ p: tip.p, color: domain.color, radius: 1.55 })
+        nuclei.push({ p: tip.p, region: domain.region, radius: 1.55 })
       }
       return { domain, anchor, core, locus: domain.locus }
     })
@@ -629,12 +621,12 @@ function restingLayout() {
     innerB[1] += 0.19
     tracts.push({
       controls: [a.core, innerA, innerB, b.core],
-      colors: [a.domain.color, b.domain.color],
+      regions: [a.domain.region, b.domain.region],
       callosal: true,
     })
   })
   for (const domain of [brainstemDomain, cerebellumDomain]) {
-    const { locus, color } = domain
+    const { locus, region } = domain
     const stem = locus === 'brainstem'
     const core = stem ? stemCore : cerebellarCore
     anchors.push({ domain, core, anchor: core, locus })
@@ -645,10 +637,10 @@ function restingLayout() {
       const { p, tangent } = stem
         ? placeOnBrainstem(u, v)
         : placeOnCerebellum(u, v, j % 2 ? 1 : -1)
-      nuclei.push({ locus, p, color, radius: 1.65 })
+      nuclei.push({ locus, p, region, radius: 1.65 })
       tracts.push({
         locus,
-        colors: [color, color],
+        regions: [region, region],
         controls: linkControls(p, core, tangent, undefined, 'cortical', localOrigin(locus)),
         callosal: false,
       })
@@ -659,7 +651,7 @@ function restingLayout() {
       locus: 'brainstem',
       projection: true,
       callosal: false,
-      colors: [brainstemDomain.color, target.domain.color],
+      regions: [brainstemDomain.region, target.domain.region],
       controls: projectionControls(stemCore, target.core),
     })
   }
@@ -667,7 +659,7 @@ function restingLayout() {
     locus: 'cerebellum',
     projection: true,
     callosal: false,
-    colors: [cerebellumDomain.color, brainstemDomain.color],
+    regions: [cerebellumDomain.region, brainstemDomain.region],
     controls: projectionControls(cerebellarCore, stemCore, true),
   })
   return {

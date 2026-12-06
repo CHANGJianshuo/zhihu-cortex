@@ -1,9 +1,10 @@
 'use client'
-import { useMemo, useState } from 'react'
+import { useMemo, useRef, useState } from 'react'
 import type { Graph, Insight, Source } from '../lib/types'
-import type { Domain, Locus } from '../lib/domains'
+import { domainColor, type Domain, type Locus, type Theme } from '../lib/domains'
+import type { Site } from './cortex-layout'
 import { relatedPosts } from '../lib/recommendations'
-import { practicalConflict } from '../lib/insight-lens'
+import { practicalConflict, sourceYear } from '../lib/insight-lens'
 import { Icon } from './Icon'
 
 export const kinds = {
@@ -116,7 +117,7 @@ export function Intro({
         哪一条更适合你？
       </h2>
       <p className="intro-lede">
-        连接知乎账号，将你的收藏自动映射为三维知识脑图，直观对照观点分歧、识别过时结论、发现跨界关联。
+        MindScope 将你的知乎收藏映射为三维知识脑图，直观对照观点分歧、识别过时结论、发现跨界关联。
       </p>
       <div className="connect-actions">
         <button className="btn blue" onClick={oauth} disabled={busy}>
@@ -365,7 +366,7 @@ export function InsightPanel({
         )}
       </section>
       <div className="panel-actions">
-        <button className="btn blue" disabled={busy || asking} onClick={onAsk}>结合我的收藏追问此话题</button>
+        <button className="btn blue" disabled={busy || asking} onClick={onAsk}>让看山结合收藏分析</button>
         <button className="btn" disabled={busy} onClick={onChallenge}>检索近 90 天知乎新讨论复核</button>
       </div>
       <RelatedAnswers context={i} sources={sources} onOpen={onOpen} onLocate={onLocate} />
@@ -402,5 +403,236 @@ export function SourcePanel({
       </button>
       <RelatedAnswers context={source} sources={sources} onOpen={onOpen} onLocate={onLocate} />
     </div>
+  )
+}
+
+export type AtlasNode = { site: Site; posts: Source[]; saved: number; children: AtlasNode[] }
+
+export function atlasOverview(sources: Source[], sites: Map<string, Site>) {
+  const ranked = [...sources].sort(
+    (a, b) => (b.votes ?? 0) - (a.votes ?? 0) || a.id.localeCompare(b.id),
+  )
+  const nodes = new Map<string, AtlasNode>()
+  const regions: AtlasNode[] = []
+  function group(site: Site, siblings: AtlasNode[]) {
+    let node = nodes.get(site.id)
+    if (!node) {
+      node = { site, posts: [], saved: 0, children: [] }
+      nodes.set(site.id, node)
+      siblings.push(node)
+    }
+    return node
+  }
+  for (const post of ranked) {
+    const topic = sites.get(post.id)?.cluster
+    if (!topic?.cluster) continue
+    const region = group(topic.cluster, regions)
+    for (const node of [region, group(topic, region.children)]) {
+      node.posts.push(post)
+      if (post.origin === 'personal') node.saved++
+    }
+  }
+  const bySize = (a: AtlasNode, b: AtlasNode) =>
+    b.posts.length - a.posts.length || a.site.label.localeCompare(b.site.label, 'zh-CN')
+  regions.sort(bySize)
+  for (const node of regions) node.children.sort(bySize)
+  return { regions, nodes, ranked, sites }
+}
+
+const domainRoles: Record<string, string> = {
+  模型与学习: '关注机器学习、模型能力与算法推理',
+  工程与计算: '记录软件设计、计算工具与工程实践',
+  研究与方法: '梳理研究问题、证据与学术方法',
+  自然与实验: '探讨自然现象、生命科学与实验发现',
+  市场与资本: '观察市场变化、投资判断与资源配置',
+  劳动与组织: '讨论职业选择、工作经验与组织协作',
+  教育与流动: '记录学习路径、教育选择与个人成长',
+  历史与制度: '从史料、法律与制度理解社会变迁',
+  心理与选择: '探讨人际关系、心理活动与生活选择',
+  经验与观察: '汇集作息、身体感受与日常生活观察',
+  实操与技艺: '沉淀动手练习、操作方法与技艺经验',
+}
+
+function location(site: Site, full = false) {
+  if (site.locus === 'brainstem') return full ? '脑干中枢' : '脑干'
+  if (site.locus === 'cerebellum') return full ? '小脑后颅窝' : '小脑'
+  return site.side < 0 ? (full ? '左脑 · 理工科研' : '左脑') : full ? '右脑 · 商业人文' : '右脑'
+}
+
+function nodeSummary(node: AtlasNode) {
+  const { site, children } = node
+  if (site.level === 2)
+    return '「' + site.cluster?.label + '」下的专题，收录围绕「' + site.label + '」的回答与讨论。'
+  const topics = children
+    .slice(0, 2)
+    .map((c) => '「' + c.site.label + '」')
+    .join('、')
+  const coverage = children.length > 2 ? topics + '等 ' + children.length + ' 个子话题' : topics
+  return (
+    (domainRoles[site.domain ?? ''] ?? '汇集这一领域的原帖与经验') + '，重点讨论' + coverage + '。'
+  )
+}
+
+type ReaderProps = {
+  atlas: ReturnType<typeof atlasOverview>
+  onNode: (id: string) => void
+  onPost: (id: string) => void
+  onLocate: (id: string) => void
+}
+
+function RankedAnswers({
+  posts,
+  atlas,
+  onPost,
+  onLocate,
+  excerpt = false,
+}: Pick<ReaderProps, 'atlas' | 'onPost' | 'onLocate'> & {
+  posts: Source[]
+  excerpt?: boolean
+}) {
+  return (
+    <ol className="ranked-answers">
+      {posts.map((s, i) => (
+        <li key={s.id}>
+          <span className="answer-rank">{i + 1}</span>
+          <article>
+            <button className="answer-title" onClick={() => onPost(s.id)}>
+              {s.title}
+            </button>
+            <div className="answer-byline">
+              {s.author || '知乎用户'} · {atlas.sites.get(s.id)?.cluster?.cluster?.label}
+              <span className="origin-pill" data-origin={s.origin}>
+                {s.origin === 'personal' ? '★ 我的收藏' : '知乎补充'}
+              </span>
+            </div>
+            {excerpt && <p className="answer-excerpt">{s.text.slice(0, 140)}</p>}
+            <footer>
+              <span className="zh-vote">▲ 赞同 {(s.votes ?? 0).toLocaleString('zh-CN')}</span>
+              <button onClick={() => onLocate(s.id)}>定位脑图</button>
+              <a href={s.url} target="_blank" rel="noreferrer">
+                原帖 ↗
+              </a>
+            </footer>
+          </article>
+        </li>
+      ))}
+    </ol>
+  )
+}
+
+export function OverviewPanel({ atlas, onNode, onPost, onLocate, theme = 'light' }: ReaderProps & { theme?: Theme }) {
+  const important = useRef<HTMLHeadingElement>(null)
+  return (
+    <section className="atlas-overview">
+      <header>
+        <h2>主要节点概况</h2>
+        {!!atlas.ranked.length && (
+          <button
+            className="link-control"
+            onClick={() => important.current?.scrollIntoView({ block: 'start' })}
+          >
+            重要回答 ↓
+          </button>
+        )}
+      </header>
+      {atlas.regions.length ? (
+        atlas.regions.map((node) => (
+          <article className="major-card" key={node.site.id}>
+            <button className="major-title" onClick={() => onNode(node.site.id)}>
+              <i style={{ background: domainColor(node.site.domain, theme === 'dark') }} />
+              <strong>{node.site.label}</strong>
+              <span>{location(node.site)}</span>
+              <Icon name="right" size={14} />
+            </button>
+            <small>
+              ★ 收藏 {node.saved} · 共 {node.posts.length} 篇
+            </small>
+            <p>{nodeSummary(node)}</p>
+            <div className="subnodes">
+              {node.children.slice(0, 5).map((c) => (
+                <button key={c.site.id} onClick={() => onNode(c.site.id)}>
+                  {c.site.label} {c.posts.length}
+                </button>
+              ))}
+            </div>
+          </article>
+        ))
+      ) : (
+        <p>当前范围内暂无回答。</p>
+      )}
+      {!!atlas.ranked.length && (
+        <>
+          <h3 ref={important}>
+            重要回答精选 <small>按赞同数排序</small>
+          </h3>
+          <RankedAnswers
+            posts={atlas.ranked.slice(0, 10)}
+            atlas={atlas}
+            onPost={onPost}
+            onLocate={onLocate}
+          />
+        </>
+      )}
+    </section>
+  )
+}
+
+export function NodeDetailPanel({
+  node,
+  atlas,
+  onNode,
+  onPost,
+  onLocate,
+  onProbe,
+  busy,
+}: ReaderProps & {
+  node: AtlasNode
+  onProbe: (s: Source) => void
+  busy: boolean
+}) {
+  const [limit, setLimit] = useState(12)
+  const major = (node.site.cluster && atlas.nodes.get(node.site.cluster.id)) || node
+  const years = node.posts.flatMap((s) => sourceYear(s, 'content') ?? [])
+  const first = Math.min(...years),
+    last = Math.max(...years)
+  return (
+    <section className="node-detail">
+      <span className="module-kicker">{location(node.site, true)}</span>
+      <h2>{node.site.label}</h2>
+      <small>
+        ★ 收藏 {node.saved} · 共 {node.posts.length} 篇
+        {years.length > 0 && ' · 内容年份 ' + first + (first === last ? '' : '–' + last)}
+      </small>
+      <p>{nodeSummary(node)}</p>
+      <h3>下属子节点</h3>
+      <div className="subnodes">
+        <button aria-pressed={major === node} onClick={() => onNode(major.site.id)}>
+          全部子节点
+        </button>
+        {major.children.map((c) => (
+          <button key={c.site.id} aria-pressed={node === c} onClick={() => onNode(c.site.id)}>
+            {c.site.label} {c.posts.length}
+          </button>
+        ))}
+      </div>
+      <h3>
+        重要回答 <small>按赞同数排序</small>
+      </h3>
+      <RankedAnswers
+        posts={node.posts.slice(0, limit)}
+        atlas={atlas}
+        onPost={onPost}
+        onLocate={onLocate}
+        excerpt
+      />
+      {limit < node.posts.length && (
+        <button className="link-control" onClick={() => setLimit((n) => n + 20)}>
+          查看更多回答（余 {node.posts.length - limit} 篇）
+        </button>
+      )}
+      <button className="btn region-probe" disabled={busy} onClick={() => onProbe(node.posts[0])}>
+        围绕该话题展开对照
+      </button>
+    </section>
   )
 }

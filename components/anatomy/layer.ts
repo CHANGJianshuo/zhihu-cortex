@@ -2,6 +2,7 @@ import {
   brainstemDomain,
   cerebellumDomain,
   domains,
+  domainColor,
   shellTint,
 } from '../../lib/domains'
 import { corticalDomain, type transform } from '../cortex-geometry'
@@ -37,13 +38,16 @@ function inksFor(
   populated: boolean,
   focus?: string | null,
   highlighted?: string[],
+  dark = false,
 ): Ink[] {
   const subdued = focus || highlighted?.length
+  const opacity = dark ? (populated ? 0.72 : 0.96) : (populated ? 0.74 : 0.95)
   return domains.map((d) => {
     const selected = d.region === focus || highlighted?.includes(d.region)
+    const color = domainColor(d.region, dark)!
     return {
-      color: selected ? d.color : shellTint(d.color),
-      opacity: !selected && subdued ? 0.22 : populated ? 0.74 : 0.95,
+      color: selected ? color : shellTint(color, dark),
+      opacity: !selected && subdued ? 0.22 : opacity,
     }
   })
 }
@@ -119,8 +123,9 @@ export class CorticalLayer {
     populated: boolean,
     focus?: string | null,
     highlighted?: string[],
+    dark = false,
   ) {
-    const key = [populated, focus, ...(highlighted ?? [])].join('|')
+    const key = [dark, populated, focus, ...(highlighted ?? [])].join('|')
     const last = this.last
     if (
       last &&
@@ -141,7 +146,7 @@ export class CorticalLayer {
         return
     }
     if (key !== this.filterKey) {
-      this.inks = inksFor(populated, focus, highlighted)
+      this.inks = inksFor(populated, focus, highlighted, dark)
       this.filterKey = key
     }
     const { ca, sa, cb, sb, centerX, centerY, size, eyeDistance } = view

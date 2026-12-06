@@ -1,388 +1,392 @@
 'use client'
 
-import { useEffect, useMemo, useRef, useState } from 'react'
-import { domainOf } from '../lib/domains'
-import {
-  highlightFor,
-  previewCitations,
-  advisorSources,
-} from '../lib/qa-retrieval'
-import type {
-  BrainHighlight,
-  ChatAnswer,
-  ChatTurn,
-  Graph,
-  Source,
-} from '../lib/types'
+import { useEffect, useRef, useState, type ReactNode } from 'react'
+import { advisorSources, previewCitations } from '../lib/qa-retrieval'
+import type { ChatAnswer, ChatTurn, Graph } from '../lib/types'
 
-async function post<T>(
-  url: string,
-  body: unknown,
-  signal?: AbortSignal,
-): Promise<T> {
-  const response = await fetch(url, {
-    method: 'POST',
-    headers: { 'Content-Type': 'application/json' },
-    body: JSON.stringify(body),
-    signal,
-  })
-  const data = await response.json()
-  if (!response.ok || data.error)
-    throw Error(data.error || '连接暂时中断，请重试。')
-  return data
+const memoryKey = (uid: string) => 'zhicortex_kanshan_chat_' + uid
+export function readMemory(storage: Storage, uid: string): ChatTurn[] {
+  const raw = storage.getItem(memoryKey(uid))
+  if (!raw) return []
+  let data: unknown
+  try {
+    data = JSON.parse(raw)
+  } catch {
+    return []
+  }
+  if (!Array.isArray(data)) return []
+  return data.filter(
+    (t) =>
+      Number.isSafeInteger(t?.key) &&
+      typeof t.question === 'string' &&
+      typeof t.result?.answer === 'string' &&
+      Array.isArray(t.result.keyTakeaways) &&
+      t.result.keyTakeaways.every((s: unknown) => typeof s === 'string') &&
+      Array.isArray(t.result.followUps) &&
+      t.result.followUps.every((s: unknown) => typeof s === 'string') &&
+      (!t.evidence ||
+        (Array.isArray(t.evidence) &&
+          t.evidence.every(
+            (s: Record<string, unknown>) =>
+              s &&
+              ['id', 'title', 'text', 'url', 'cluster'].every((k) => typeof s[k] === 'string') &&
+              (s.origin === 'personal' || s.origin === 'community'),
+          ))) &&
+      Array.isArray(t.result.citations) &&
+      t.result.citations.every(
+        (c: { id?: string; url?: string }) =>
+          c && typeof c.id === 'string' && typeof c.url === 'string' && /^https:\/\//.test(c.url),
+      ),
+  )
 }
-type Marker = { id: string; rank: number; domain: string; cluster: string }
-export function useCollectionChat() {
-  const [turns, setTurns] = useState<ChatTurn[]>([]),
-    [pending, setPending] = useState(false)
-  const [markers, setMarkers] = useState<Marker[]>([]),
-    [highlight, setHighlight] = useState<BrainHighlight | null>(null)
-  const [focusKey, refocus] = useState(0)
-  const [turnKey, setTurnKey] = useState<number | null>(null),
-    [jump, setJump] = useState<{
-      key: number
-      id: string
-      serial: number
-    } | null>(null)
-  const threads = useRef<Partial<Record<'personal' | 'all', ChatTurn[]>>>({})
-  const activeRequest = useRef<AbortController | null>(null),
-    seq = useRef(0),
-    overlay = useRef(0)
-  useEffect(() => () => activeRequest.current?.abort(), [])
-  function show(rows: Marker[], key: number | null, id?: string) {
+
+export function recentHistory(turns: ChatTurn[]) {
+  return turns
+    .flatMap((t) => (t.result ? [{ question: t.question, answer: t.result.answer }] : []))
+    .slice(-6)
+}
+
+type Marker = ReturnType<typeof previewCitations>[number]
+export function useCollectionChat(uid: string | undefined) {
+  const [memory, setMemory] = useState<{ owner?: string; turns: ChatTurn[] }>({ turns: [] })
+  const [markers, setMarkers] = useState<Marker[]>([])
+  const [focused, setFocused] = useState<string>()
+  const [turnKey, setTurnKey] = useState<number>()
+  const [focusKey, bumpFocus] = useState(0)
+  const [pending, setPending] = useState(false)
+  const [storageNote, setStorageNote] = useState('')
+  const request = useRef<AbortController | null>(null)
+  const overlay = useRef(0)
+  const owner = useRef(uid)
+  owner.current = uid
+  const turns = memory.owner === uid ? memory.turns : []
+
+  function show(rows: Marker[], key?: number, id = rows[0]?.id) {
     setMarkers(rows)
-    setHighlight(rows.length ? highlightFor(rows, id ?? rows[0].id) : null)
+    setFocused(id)
     setTurnKey(key)
-    refocus(n => n + 1)
+    bumpFocus((n) => n + 1)
   }
   function clear() {
     overlay.current++
-    show([], null)
-    setJump(null)
+    show([])
   }
-  function switchScope(from: 'personal' | 'all', to: 'personal' | 'all') {
-    threads.current[from] = turns.map((t) =>
-      t.result || t.error
-        ? t
-        : { ...t, error: '已切换收藏范围，返回后可以重新提问。' },
-    )
-    activeRequest.current?.abort()
-    activeRequest.current = null
-    seq.current++
+  function cancel() {
+    request.current?.abort()
+    request.current = null
     setPending(false)
-    clear()
-    setTurns(threads.current[to] ?? [])
-  }
-  function reset() {
-    threads.current = {}
-    activeRequest.current?.abort()
-    activeRequest.current = null
-    seq.current++
-    setTurns([])
-    setPending(false)
+    setMemory((m) => ({ ...m, turns: m.turns.filter((t) => t.result || t.error) }))
     clear()
   }
-  function activate(turn: ChatTurn, id?: string, scroll = false) {
+  useEffect(() => {
+    cancel()
+    let saved: ChatTurn[] = []
+    setStorageNote('')
+    if (uid) {
+      try {
+        saved = readMemory(window.localStorage, uid)
+      } catch {
+        setStorageNote('当前浏览器无法读取聊天记忆。')
+      }
+    }
+    setMemory({ owner: uid, turns: saved })
+    function sync(e: StorageEvent) {
+      if (!uid || (e.key !== memoryKey(uid) && e.key !== null)) return
+      try {
+        const stored = readMemory(window.localStorage, uid)
+        if (!stored.length) cancel()
+        setMemory((m) => ({
+          owner: uid,
+          turns: [
+            ...stored,
+            ...(request.current ? m.turns.filter((t) => !t.result && !t.error) : []),
+          ],
+        }))
+      } catch {
+        setStorageNote('当前浏览器无法读取聊天记忆。')
+      }
+    }
+    window.addEventListener('storage', sync)
+    return () => {
+      window.removeEventListener('storage', sync)
+      request.current?.abort()
+      request.current = null
+    }
+  }, [uid])
+
+  function forget() {
+    cancel()
+    setMemory({ owner: uid, turns: [] })
+    if (uid) {
+      try {
+        window.localStorage.removeItem(memoryKey(uid))
+        setStorageNote('')
+      } catch {
+        setStorageNote('浏览器未能删除已保存的记忆。')
+      }
+    }
+  }
+  function activate(turn: ChatTurn, id: string) {
     if (!turn.result) return
     overlay.current++
     show(turn.result.citations, turn.key, id)
-    if (id && scroll)
-      setJump((j) => ({ key: turn.key, id, serial: (j?.serial ?? 0) + 1 }))
   }
-  function preview(
-    graph: Graph,
-    q: string,
-    personalOnly: boolean,
-    focusId?: string,
-  ) {
-    if (activeRequest.current) return
-    if (!q.trim()) { clear(); return }
-    show(
-      previewCitations(advisorSources(graph, q, personalOnly, focusId, turns.at(-1)?.question)),
-      null,
-    )
+  function preview(graph: Graph, q: string, focusId?: string) {
+    if (request.current || !uid) return
+    if (!q.trim()) {
+      if (turnKey === undefined) clear()
+      return
+    }
+    const previous = recentHistory(turns)
+      .map((t) => t.question)
+      .join(' ')
+    show(previewCitations(advisorSources(graph, q, focusId, previous)))
   }
   async function askQuestion(
     graph: Graph,
     question: string,
-    scope: 'all' | 'personal',
-    focusId: string | undefined,
-    onSources: (sources: Source[]) => void,
+    focusId?: string,
+    anchorIds: string[] = [],
   ) {
     const q = question.trim()
-    if (!q || activeRequest.current) return
-    const request = new AbortController()
-    activeRequest.current = request
-    const key = ++seq.current,
-      version = ++overlay.current
-    const history = turns
-      .flatMap((t) =>
-        t.result ? [{ question: t.question, answer: t.result.answer }] : [],
-      )
-      .slice(-4)
-    const candidates = advisorSources(graph, q, scope === 'personal', focusId, history.at(-1)?.question)
-    const topic = graph.insights.find(i => i.id === focusId && q.includes(i.title))
-    const anchors = topic ? graph.sources.filter(s => topic.sources.includes(s.id) &&
-      (scope !== 'personal' || s.origin === 'personal')) : []
-    const preview = previewCitations([...new Set([...anchors, ...candidates])].slice(0, 6))
-    show(preview, key)
+    if (!uid || memory.owner !== uid || !q || request.current) return
+    const controller = new AbortController()
+    request.current = controller
+    const version = ++overlay.current
+    const key = Math.max(
+      Date.now() * 1024 + Math.floor(Math.random() * 1024),
+      (turns.at(-1)?.key ?? 0) + 1,
+    )
+    const history = recentHistory(turns)
+    const candidates = advisorSources(
+      graph,
+      q,
+      focusId,
+      history.map((t) => t.question).join(' '),
+      anchorIds,
+    )
+    show(previewCitations(candidates), key)
     setPending(true)
-    setTurns((prev) => [...prev, { key, question: q }])
+    setMemory({ owner: uid, turns: [...turns, { key, question: q }] })
     try {
-      const { graph: updated, ...result } = await post<ChatAnswer & { graph?: Graph }>(
-        '/api/ask',
-        { question: q, scope, focusId, history },
-        request.signal,
-      )
-      if (seq.current !== key) return
-      if (updated) onSources(updated.sources.filter(s => result.citations.some(c => c.id === s.id)))
-      setTurns((prev) =>
-        prev.map((t) => (t.key === key ? { ...t, result } : t)),
-      )
-      if (version === overlay.current)
-        show(result.citations, key, result.citations[0]?.id)
+      const response = await fetch('/api/ask', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        signal: controller.signal,
+        body: JSON.stringify({ question: q, focusId, anchorIds, history }),
+      })
+      const {
+        graph: updated,
+        error,
+        ...result
+      } = (await response.json()) as ChatAnswer & { graph?: Graph; error?: string }
+      if (!response.ok || error) throw Error(error || '提问未完成，请重试。')
+      if (request.current !== controller || owner.current !== uid) return
+      const known = new Set(turns.flatMap((t) => t.evidence?.map((s) => s.id) ?? []))
+      const byId = new Map([...graph.sources, ...(updated?.sources ?? [])].map((s) => [s.id, s]))
+      const evidence = result.citations.flatMap((c) => {
+        const source = byId.get(c.id)
+        return source && !known.has(c.id)
+          ? [{ ...source, text: c.quote || source.text.slice(0, 360) }]
+          : []
+      })
+      const turn: ChatTurn = { key, question: q, result, evidence }
+      const next = [...turns, turn]
+      setMemory({ owner: uid, turns: next })
+      try {
+        const existing = readMemory(window.localStorage, uid)
+        const merged = [...new Map([...existing, ...next].map((t) => [t.key, t])).values()].sort(
+          (a, b) => a.key - b.key,
+        )
+        window.localStorage.setItem(memoryKey(uid), JSON.stringify(merged.filter((t) => t.result)))
+        setMemory({ owner: uid, turns: merged })
+        setStorageNote('')
+      } catch {
+        setStorageNote('浏览器存储不可用，本轮对话仅在当前页面保留。')
+      }
+      if (version === overlay.current) show(result.citations, key)
     } catch (e) {
-      if (seq.current !== key) return
-      setTurns((prev) =>
-        prev.map((t) =>
-          t.key === key
-            ? {
-                ...t,
-                error: e instanceof Error ? e.message : '提问失败，请重试。',
-              }
-            : t,
-        ),
-      )
+      if (request.current !== controller || owner.current !== uid) return
+      setMemory({
+        owner: uid,
+        turns: [
+          ...turns,
+          { key, question: q, error: e instanceof Error ? e.message : '提问未完成。' },
+        ],
+      })
       if (version === overlay.current) clear()
     } finally {
-      if (seq.current === key) {
-        activeRequest.current = null
+      if (request.current === controller) {
+        request.current = null
         setPending(false)
       }
     }
   }
   return {
-    focusKey,
     turns,
     pending,
-    highlight,
-    markers,
+    storageNote,
+    markers: memory.owner === uid ? markers : [],
+    focused,
     turnKey,
-    jump,
+    focusKey,
+    ready: !!uid && memory.owner === uid,
     clear,
-    reset,
+    forget,
+    cancel,
     activate,
-    switchScope,
     preview,
     askQuestion,
   }
 }
 
+export type CollectionChat = ReturnType<typeof useCollectionChat>
+
 export default function CopilotChat({
   chat,
-  sources,
-  context,
+  avatar,
+  prompts,
   onAsk,
-  personalOnly,
-  onScope,
-  onPreview,
   onFocus,
+  onPreview,
+  enabled,
+  greeting,
 }: {
-  chat: ReturnType<typeof useCollectionChat>
-  sources: Source[]
-  context?: string
-  onAsk: (q: string) => void
-  personalOnly: boolean
-  onScope: () => void
+  chat: CollectionChat
+  avatar: ReactNode
+  prompts: string[]
+  enabled: boolean
+  greeting: string
+  onAsk: (question: string) => void
+  onFocus: (turn: ChatTurn, id: string) => void
   onPreview: (q: string) => void
-  onFocus: (t: ChatTurn, id: string, scroll?: boolean) => void
 }) {
-  const [draft, setDraft] = useState(''),
-    latest = useRef<HTMLElement>(null)
-  const previewRef = useRef(onPreview)
-  previewRef.current = onPreview
+  const [draft, setDraft] = useState('')
+  const messages = useRef<HTMLDivElement>(null)
+  const preview = useRef(onPreview)
+  preview.current = onPreview
   useEffect(() => {
     if (draft.trim().length < 2) return
-    const t = setTimeout(() => previewRef.current(draft), 240)
-    return () => clearTimeout(t)
+    const timer = setTimeout(() => preview.current(draft), 240)
+    return () => clearTimeout(timer)
   }, [draft])
   useEffect(() => {
-    if (chat.turns.length) latest.current?.scrollIntoView({ block: 'start' })
-  }, [chat.turns])
-  useEffect(() => {
-    if (chat.jump)
-      document
-        .getElementById('cite-' + chat.jump.key + '-' + chat.jump.id)
-        ?.scrollIntoView({ block: 'nearest', behavior: 'smooth' })
-  }, [chat.jump])
-  const starters = useMemo(() => {
-    const counts = new Map<string, number>()
-    for (const s of sources) {
-      if (s.origin === 'personal') {
-        const d = s.region ?? s.cluster
-        counts.set(d, (counts.get(d) ?? 0) + 1)
-      }
-    }
-    return [...counts]
-      .sort((a, b) => b[1] - a[1])
-      .slice(0, 3)
-      .map(([region], i) => {
-        const name = domainOf(region)?.name ?? region
-        return [
-          '我收藏的「' + name + '」有哪些相反观点？',
-          '关于「' + name + '」，有哪些经验和教训值得参考？',
-          '我在「' + name + '」里收藏的方法，哪些可能已经过时？',
-        ][i]
-      })
-  }, [sources])
+    const el = messages.current
+    if (el) el.scrollTop = el.scrollHeight
+  }, [chat.turns.length, chat.pending])
   function submit(text: string) {
-    if (text.trim() && !chat.pending) {
-      setDraft('')
-      onAsk(text)
-    }
+    if (!enabled || !text.trim() || chat.pending) return
+    setDraft('')
+    onAsk(text.trim())
   }
-  function linked(text: string, t: ChatTurn) {
+  function linked(text: string, turn: ChatTurn) {
     return text.split(/(\[\d+\])/).map((part, i) => {
-      const c = /^\[(\d+)\]$/.exec(part),
-        ref = c && t.result?.citations.find((x) => x.rank === Number(c[1]))
-      return ref ? (
+      const match = /^\[(\d+)\]$/.exec(part)
+      const citation = match && turn.result?.citations.find((c) => c.rank === Number(match[1]))
+      return citation ? (
         <button
-          className="inline-cite"
           key={i}
-          onClick={() => onFocus(t, ref.id, true)}
-          aria-label={'定位引用 ' + ref.rank}
+          className="inline-cite"
+          aria-label={'定位引用 ' + citation.rank}
+          onClick={() => onFocus(turn, citation.id)}
         >
-          {ref.rank}
+          {citation.rank}
         </button>
       ) : (
         part
       )
     })
   }
+  const followUps = chat.turns.at(-1)?.result?.followUps.slice(0, 2) ?? []
+  const suggestions = [...new Set([...followUps, ...prompts])]
+    .filter((q) => q !== chat.turns.at(-1)?.question)
+    .slice(0, 3)
   return (
     <div className="copilot">
-      <div className="chat-messages">
-        <div className="scope-tabs" role="group" aria-label="问答证据范围">
-          <button aria-pressed={personalOnly} onClick={() => { if (!personalOnly) onScope() }}>仅看收藏</button>
-          <button aria-pressed={!personalOnly} onClick={() => { if (personalOnly) onScope() }}>含外部补充</button>
-        </div>
-        {!chat.turns.length && (
-          <section>
-            <h2>我的收藏顾问</h2>
-            <p>说说你正在做的决定，从过去的收藏里找出可尝试的做法。</p>
-            <div className="chat-prompts">
-              {[
-                ...(context ? ['结合「' + context + '」，哪些建议适合我？'] : []),
-                ...starters,
-              ].map((q) => (
-                <button key={q} onClick={() => submit(q)}>
-                  {q}
-                </button>
-              ))}
-            </div>
-          </section>
-        )}
-        {chat.turns.map((t, index) => (
-          <article
-            className="chat-turn"
-            key={t.key}
-            ref={index === chat.turns.length - 1 ? latest : null}
-          >
-            <h3>{t.question}</h3>
-            {t.error ? (
-              <div role="alert">
-                {t.error}{' '}
-                <button
-                  className="link-control"
-                  disabled={chat.pending}
-                  onClick={() => submit(t.question)}
-                >
-                  重试
-                </button>
-              </div>
-            ) : !t.result ? (
-              <p role="status">正在从相关收藏里梳理适合你的建议…</p>
-            ) : (
-              <>
-                <p className="chat-answer">{linked(t.result.answer, t)}</p>
-                {t.result.keyTakeaways.length > 0 && (
-                  <ul>
-                    {t.result.keyTakeaways.map((s, i) => (
-                      <li key={i}>{linked(s, t)}</li>
-                    ))}
-                  </ul>
+      <div className="chat-messages" ref={messages}>
+        <p className="bot-greeting">{greeting}</p>
+        {chat.turns.map((t) => (
+          <article className="bot-turn" key={t.key}>
+            <p className="bot-question">{t.question}</p>
+            <div className="bot-reply">
+              <span className="bot-mini">{avatar}</span>
+              <div>
+                {t.result ? (
+                  <>
+                    <p className="chat-answer">{linked(t.result.answer, t)}</p>
+                    {t.result.keyTakeaways.length > 0 && (
+                      <ul>
+                        {t.result.keyTakeaways.slice(0, 2).map((s, i) => (
+                          <li key={i}>{linked(s, t)}</li>
+                        ))}
+                      </ul>
+                    )}
+                    <details className="bot-citations">
+                      <summary>引用了 {t.result.citations.length} 篇原帖</summary>
+                      {t.result.citations.map((c) => (
+                        <div key={c.id}>
+                          <button
+                            aria-pressed={chat.turnKey === t.key && chat.focused === c.id}
+                            title={c.quote}
+                            onClick={() => onFocus(t, c.id)}
+                          >
+                            [{c.rank}] {c.title}
+                          </button>
+                          <small>
+                            {c.origin === 'personal' ? '★ 收藏' : '补充'} ·{' '}
+                            <a href={c.url} target="_blank" rel="noreferrer">
+                              原帖 ↗
+                            </a>
+                          </small>
+                        </div>
+                      ))}
+                    </details>
+                  </>
+                ) : t.error ? (
+                  <p role="alert">
+                    {t.error}{' '}
+                    <button className="link-control" onClick={() => submit(t.question)}>
+                      重试
+                    </button>
+                  </p>
+                ) : (
+                  <p role="status">正在翻阅相关原帖…</p>
                 )}
-                <h4>引用原帖</h4>
-                {t.result.citations.map((c) => (
-                  <div
-                    key={c.id}
-                    id={'cite-' + t.key + '-' + c.id}
-                    className={
-                      'chat-source' +
-                      (chat.turnKey === t.key &&
-                      chat.highlight?.focusedId === c.id
-                        ? ' focused'
-                        : '')
-                    }
-                  >
-                    <button
-                      className="cite-title"
-                      onFocus={() => onFocus(t, c.id)}
-                      onClick={() => onFocus(t, c.id, true)}
-                    >
-                      <b>{c.rank}</b>
-                      {c.title}
-                    </button>
-                    <p>{c.quote}</p>
-                    <footer>
-                      <span>
-                        {c.origin === 'personal' ? '★ 我的收藏' : '知乎补充参考'} ·{' '}
-                        {c.stance}
-                      </span>
-                      <button onClick={() => onFocus(t, c.id)}>定位脑图</button>
-                      <a href={c.url} target="_blank" rel="noreferrer">
-                        读原文 ↗
-                      </a>
-                    </footer>
-                  </div>
-                ))}
-                <div className="chat-prompts">
-                  {t.result.followUps.map((q, i) => (
-                    <button
-                      key={i}
-                      disabled={chat.pending}
-                      onClick={() => submit(q)}
-                    >
-                      {q}
-                    </button>
-                  ))}
-                </div>
-              </>
-            )}
+              </div>
+            </div>
           </article>
         ))}
+        {enabled && (
+          <div className="bot-prompts">
+            {suggestions.map((q) => (
+              <button key={q} disabled={chat.pending} onClick={() => submit(q)}>
+                {q}
+              </button>
+            ))}
+          </div>
+        )}
+        {chat.storageNote && <small role="status">{chat.storageNote}</small>}
       </div>
       <footer className="chat-footer">
         <form
+          className="chat-compose"
           onSubmit={(e) => {
             e.preventDefault()
             submit(draft)
           }}
-          className="chat-compose"
         >
           <input
-            aria-label="向收藏提问"
-            placeholder={
-              chat.turns.length ? '继续追问…' : '说说你的处境，问问收藏顾问…'
-            }
+            aria-label="向刘看山提问"
+            placeholder={enabled ? '问看山，或继续追问…' : '连接并同步知乎收藏后提问'}
+            disabled={!enabled}
             maxLength={600}
             value={draft}
-            onChange={e => {
+            onChange={(e) => {
               setDraft(e.target.value)
               if (e.target.value.trim().length < 2) onPreview('')
             }}
           />
-          <button disabled={!draft.trim() || chat.pending}>提问</button>
+          <button disabled={!enabled || !draft.trim() || chat.pending}>提问</button>
         </form>
       </footer>
     </div>

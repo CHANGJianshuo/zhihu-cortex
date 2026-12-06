@@ -14,6 +14,9 @@ export function TimelineBar({ series, year, onYear, onOpen }: {
   onOpen: () => void
 }) {
   const track = useRef<HTMLDivElement>(null)
+  const bar = useRef<HTMLElement>(null)
+  const latest = useRef({ series, year, onYear })
+  latest.current = { series, year, onYear }
   const [width, setWidth] = useState(0)
   const hasDates = series !== null
   useEffect(() => {
@@ -21,6 +24,29 @@ export function TimelineBar({ series, year, onYear, onOpen }: {
     const observer = new ResizeObserver(([entry]) => setWidth(entry.contentRect.width))
     observer.observe(track.current)
     return () => observer.disconnect()
+  }, [hasDates])
+  useEffect(() => {
+    const element = bar.current
+    if (!element) return
+    let previous = -Infinity, remainder = 0
+    function wheel(e: WheelEvent) {
+      const delta = Math.abs(e.deltaX) > Math.abs(e.deltaY) ? e.deltaX : e.deltaY
+      const state = latest.current
+      if (!state.series || !delta || e.ctrlKey) return
+      e.preventDefault()
+      const direction = Math.sign(delta)
+      const fresh = e.timeStamp - previous > 140 || remainder * delta < 0
+      previous = e.timeStamp
+      remainder = fresh ? 0 : remainder + delta * (e.deltaMode ? 32 : 1)
+      if (!fresh && Math.abs(remainder) < 32) return
+      remainder = 0
+      const { minYear, maxYear } = state.series
+      const next = Math.max(minYear, (state.year ?? maxYear + 1) + direction)
+      state.year = next > maxYear ? null : next
+      state.onYear(state.year)
+    }
+    element.addEventListener('wheel', wheel, { passive: false })
+    return () => element.removeEventListener('wheel', wheel)
   }, [hasDates])
 
   if (!series) return <p className="timeline-empty">暂无带日期的回答</p>
@@ -41,7 +67,7 @@ export function TimelineBar({ series, year, onYear, onOpen }: {
     onYear(minYear + Math.round(ratio * span))
   }
 
-  return <section className="timeline-bar" aria-label="收藏时间轴">
+  return <section className="timeline-bar" ref={bar} aria-label="按年份回看">
     <button className="all-years" aria-pressed={year === null} onClick={() => onYear(null)}>全部年份</button>
     <div ref={track} className="year-track" data-single={span === 0 || undefined}
       role="slider" tabIndex={0} aria-label={basis === 'saved' ? '收藏截止年份' : '内容截止年份'}
@@ -66,7 +92,8 @@ export function TimelineBar({ series, year, onYear, onOpen }: {
       })}
     </div>
     <div className="timeline-summary"><output>{basisLabels[basis]} · {summary}</output>
-      {year !== null && <button onClick={onOpen}>{basis === 'saved' ? '查看当年收藏' : '查看当年回答'}</button>}</div>
+      {year !== null && <button onClick={onOpen}>{basis === 'saved' ? '查看当年收藏' : '查看当年回答'}</button>}
+      <small>点击 / 拖拽 / 滚轮切换年份</small></div>
   </section>
 }
 

@@ -223,12 +223,14 @@ export async function POST(req: NextRequest, { params }: Context) {
     if (route === 'ask') {
       const question = field(body.question, 600)
       if (!question) return json({ error: '请输入 1–600 字的问题' }, 400)
-      const history = (Array.isArray(body.history) ? body.history.slice(-4) : [])
+      const history = (Array.isArray(body.history) ? body.history.slice(-6) : [])
         .flatMap((turn: { question?: unknown; answer?: unknown } | null) => {
           const q = field(turn?.question, 600), a = field(turn?.answer, 4000)
           return q && a ? [{ question: q, answer: a }] : []
         })
-      return json(await ask(s.user.uid, s.token, question, body.personalOnly === true || body.scope === 'personal', field(body.focusId, 256), history))
+      const anchorIds: string[] = Array.isArray(body.anchorIds)
+        ? body.anchorIds.slice(0, 8).map((id: unknown) => field(id, 256)).filter(Boolean) : []
+      return json(await ask(s.user.uid, s.token, question, field(body.focusId, 256), history, anchorIds))
     }
     if (route === 'build') {
       return eventStream(async (send) => {

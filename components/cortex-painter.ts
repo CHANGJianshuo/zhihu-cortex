@@ -1,7 +1,7 @@
 import type { BrainHighlight } from '../lib/types'
 import { matchesLens } from '../lib/insight-lens'
 import type { BrainView } from './Brain'
-import { domains, type Locus } from '../lib/domains'
+import { domainColor, type Theme, type Locus } from '../lib/domains'
 import {
   clamp,
   transform,
@@ -19,6 +19,7 @@ import {
 type Layout = ReturnType<typeof makeLayout>
 type View = ReturnType<typeof transform>
 interface VisibleState {
+  theme?: Theme
   citations?: { rank: number; id: string }[]
   activeHighlight?: BrainHighlight | null
   view?: BrainView
@@ -34,8 +35,18 @@ interface VisibleState {
   motion: boolean
   boost?: number
 }
-const BLUE = domains[0].color,
-  CORAL = '#BE3656'
+const palettes = {
+  light: {
+    blue: '#1772F6', coral: '#BE3656', node: '#59728C', fiber: '#64748B',
+    hollow: '#FFFFFF', orientation: '#5A6B7E', halo: 'rgba(255, 255, 255, 0.95)',
+    title: '#142238', region: '#26384F', caption: '#475970',
+  },
+  dark: {
+    blue: '#74ACFF', coral: '#DCA1AC', node: '#AAC8E3', fiber: '#93A9C1',
+    hollow: '#0B111E', orientation: '#A4B3C0', halo: 'rgba(6, 10, 15, 0.92)',
+    title: '#ECF2F8', region: '#C2CED9', caption: '#A4B3C0',
+  },
+}
 const linkStyles = {
   source: { width: 0.82, alpha: 0.57 },
   branch: { width: 1.02, alpha: 0.68 },
@@ -88,19 +99,25 @@ function strokeLight(ctx: CanvasRenderingContext2D) {
   ctx.stroke()
 }
 
-function starSprite(color: string) {
+function starSprite(color: string, dark: boolean) {
   const sprite = document.createElement('canvas')
   sprite.width = sprite.height = 64
   const ctx = sprite.getContext('2d')!
   const glow = ctx.createRadialGradient(32, 32, 0, 32, 32, 32)
-  glow.addColorStop(0, color + '66')
-  glow.addColorStop(0.52, color + '22')
+  if (dark) {
+    glow.addColorStop(0, '#f7fcff')
+    glow.addColorStop(0.16, color)
+    glow.addColorStop(0.48, color + '9c')
+  } else {
+    glow.addColorStop(0, color + '66')
+    glow.addColorStop(0.52, color + '22')
+  }
   glow.addColorStop(1, color + '00')
   ctx.fillStyle = glow
   ctx.fillRect(0, 0, 64, 64)
   ctx.translate(32, 32)
   ctx.rotate(0.18)
-  ctx.fillStyle = color
+  ctx.fillStyle = dark ? '#e5f3ffdb' : color
   ctx.beginPath()
   ctx.moveTo(0, -17)
   ctx.quadraticCurveTo(1, -1, 12, 0)
@@ -130,6 +147,8 @@ function gradient(
 }
 
 function prepareScene(layout: Layout, state: VisibleState) {
+  const dark = state.theme === 'dark'
+  const ink = palettes[state.theme ?? 'light']
   const allowed = new Set<Site>()
   const memberCounts = new Map<Site, number>()
   for (const s of layout.sites) {
@@ -204,10 +223,10 @@ function prepareScene(layout: Layout, state: VisibleState) {
     const winning = cited && site.id === state.winningId
     const color =
       site.insight?.adopted || site.insight?.kind === 'bridge'
-        ? BLUE
+        ? ink.blue
         : site.insight
-          ? CORAL
-          : (site.color ?? '#59728C')
+          ? ink.coral
+          : (domainColor(site.domain, dark) ?? ink.node)
     const chars = Array.from(site.label)
     const limit = selected || site === state.hover ? 28 : site.insight ? 13 : 16
     const title =
@@ -263,9 +282,9 @@ function prepareScene(layout: Layout, state: VisibleState) {
     const leaf = fiber.from.kind === 'node'
     const color = fiber.insight
       ? winner || fiber.insight.adopted || fiber.insight.kind === 'bridge'
-        ? BLUE
-        : CORAL
-      : (fiber.color ?? '#64748B')
+        ? ink.blue
+        : ink.coral
+      : (domainColor(fiber.domain, dark) ?? ink.fiber)
     const visible =
       (from.lit || to.lit) &&
       (from.inDomain || to.inDomain) &&
@@ -371,6 +390,11 @@ type Mark = Scene['sites'][number]
 type Box = { x: number; y: number; right: number; bottom: number; site?: Site }
 
 export class CortexPainter {
+  private theme: Theme = 'light'
+  private get ink() { return palettes[this.theme] }
+  private regionInk(region: string) {
+    return domainColor(region, this.theme === 'dark') ?? this.ink.node
+  }
   private stars = new Map<string, HTMLCanvasElement>()
   private scene?: Scene
   private layout?: Layout
@@ -384,10 +408,11 @@ export class CortexPainter {
   constructor(private ctx: CanvasRenderingContext2D) {}
 
   private star(x: number, y: number, size: number, color: string) {
-    let sprite = this.stars.get(color)
+    const key = this.theme + '|' + color
+    let sprite = this.stars.get(key)
     if (!sprite) {
-      sprite = starSprite(color)
-      this.stars.set(color, sprite)
+      sprite = starSprite(color, this.theme === 'dark')
+      this.stars.set(key, sprite)
     }
     this.ctx.drawImage(sprite, x - size / 2, y - size / 2, size, size)
   }
@@ -430,7 +455,9 @@ export class CortexPainter {
     state: VisibleState,
   ) {
     const ctx = this.ctx
+    this.theme = state.theme ?? 'light'
     const key = [
+      this.theme,
       state.citations?.map((c) => c.rank + ':' + c.id).join(','),
       state.activeHighlight?.domains.join(','),
       state.activeHighlight?.clusters.join(','),
@@ -508,7 +535,7 @@ export class CortexPainter {
     this.placedLabels.length = 0
     if (w >= 420 && state.view === 'top') {
       ctx.font = '11px ' + fontStack
-      ctx.fillStyle = '#5A6B7E'
+      ctx.fillStyle = this.ink.orientation
       ctx.globalAlpha = 0.78
       ctx.textBaseline = 'top'
       const labels = ['左脑 · 理工与科研', '右脑 · 商业与人文']
@@ -528,7 +555,7 @@ export class CortexPainter {
         const p = T.project(anchor)
         if (state.view === 'top' || frontVisible(domain.locus, p.z, state.view, 0.05)) {
           ctx.globalAlpha = 0.96
-          this.star(p.x, p.y, 24 * p.scale, domain.color)
+          this.star(p.x, p.y, 24 * p.scale, this.regionInk(domain.region))
           this.label(
             domain.region,
             domain.name,
@@ -552,7 +579,7 @@ export class CortexPainter {
     const ctx = this.ctx
     for (const tract of resting.tracts) {
       const [a, b, c, d] = tract.controls.map((p) => T.project(p))
-      ctx.strokeStyle = gradient(ctx, a, d, ...tract.colors)
+      ctx.strokeStyle = gradient(ctx, a, d, this.regionInk(tract.regions[0]), this.regionInk(tract.regions[1]))
       ctx.globalAlpha =
         (tract.callosal ? 0.5 : 0.66) * (frontVisible(tract.locus, (a.z + d.z) / 2, view) ? 1 : 0.44)
       ctx.lineWidth = tract.callosal ? 1.02 : 0.85
@@ -564,7 +591,7 @@ export class CortexPainter {
     for (const nucleus of resting.nuclei) {
       const p = T.project(nucleus.p)
       ctx.globalAlpha = frontVisible(nucleus.locus, p.z, view) ? 0.85 : 0.43
-      this.star(p.x, p.y, nucleus.radius * 7.2 * p.scale, nucleus.color)
+      this.star(p.x, p.y, nucleus.radius * 7.2 * p.scale, this.regionInk(nucleus.region))
     }
   }
 
@@ -660,9 +687,9 @@ export class CortexPainter {
         }
         const near = front || (state.view === 'top' && !site.locus && site.personal)
         ctx.globalAlpha = Math.min(1, (near ? 0.95 : 0.36) * opacity)
-        ctx.fillStyle = site.personal ? color : '#FFFFFF'
+        ctx.fillStyle = site.personal ? (this.theme === 'dark' ? '#EEF7FF' : color) : this.ink.hollow
         ctx.fill()
-        if (!site.personal) {
+        if (!site.personal || this.theme === 'dark') {
           ctx.lineWidth = 0.9
           ctx.strokeStyle = color
           ctx.stroke()
@@ -691,7 +718,7 @@ export class CortexPainter {
       ctx.globalAlpha = opacity
       ctx.beginPath()
       circle(ctx, p.x, p.y, radius)
-      ctx.fillStyle = site.kind === 'node' && site.personal ? color : '#FFFFFF'
+      ctx.fillStyle = site.kind === 'node' && site.personal ? (this.theme === 'dark' ? '#EEF7FF' : color) : this.ink.hollow
       ctx.fill()
       ctx.strokeStyle = color
       ctx.lineWidth = site.kind === 'node' ? 1.25 : 1.1
@@ -774,7 +801,7 @@ export class CortexPainter {
         alongCurve(tract.from.p, tract.c1, tract.c2, tract.to.p, t, tract.color, opacity)
       } else {
         const [a, b, c, d] = tract.controls.map(p => T.project(p))
-        alongCurve(a, b, c, d, t, tract.colors[0], opacity)
+        alongCurve(a, b, c, d, t, this.regionInk(tract.regions[0]), opacity)
       }
     }
     const categoryLens = state.lens !== 'all'
@@ -841,7 +868,7 @@ export class CortexPainter {
         const tract =
           resting.tracts[Math.floor((i * (resting.tracts.length - 1)) / 4)]
         ;[a, b, c, d] = tract.controls.map((p) => T.project(p))
-        color = tract.colors[t < 0.5 ? 0 : 1]
+        color = this.regionInk(tract.regions[t < 0.5 ? 0 : 1])
       }
       alongCurve(a, b, c, d, t, color, fade * 0.9, fiber?.winner ? state.boost : 0)
     }
@@ -885,7 +912,7 @@ export class CortexPainter {
       ctx.beginPath()
       ctx.moveTo(a.x, a.y)
       ctx.quadraticCurveTo(control.x, control.y, b.x, b.y)
-      ctx.strokeStyle = BLUE
+      ctx.strokeStyle = this.ink.blue
       ctx.globalAlpha = 0.13
       ctx.lineWidth = 4.6
       ctx.stroke()
@@ -903,14 +930,14 @@ export class CortexPainter {
           2.5,
         )
         ctx.globalAlpha = 0.96
-        ctx.fillStyle = BLUE
+        ctx.fillStyle = this.ink.blue
         ctx.fill()
       }
     }
     for (const m of marks) {
       const { x, y } = m.badge,
         focused = state.activeHighlight?.focusedId === m.site.id
-      ctx.fillStyle = BLUE
+      ctx.fillStyle = this.ink.blue
       ctx.globalAlpha = focused ? 0.27 : 0.16
       ctx.beginPath()
       circle(
@@ -925,13 +952,13 @@ export class CortexPainter {
       ctx.globalAlpha = 1
       ctx.beginPath()
       circle(ctx, x, y, 8.8)
-      ctx.fillStyle = focused ? '#183B66' : '#1D4ED8'
+      ctx.fillStyle = this.theme === 'dark' ? (focused ? '#B5D5FF' : this.ink.blue) : (focused ? '#183B66' : '#1D4ED8')
       ctx.fill()
-      ctx.strokeStyle = '#FFFFFF'
+      ctx.strokeStyle = this.ink.hollow
       ctx.lineWidth = 1.8
       ctx.stroke()
       ctx.font = '600 10px ' + fontStack
-      ctx.fillStyle = '#FFFFFF'
+      ctx.fillStyle = this.ink.hollow
       ctx.textAlign = 'center'
       ctx.textBaseline = 'middle'
       ctx.fillText(String(m.rank), x, y + 0.5)
@@ -1118,14 +1145,14 @@ export class CortexPainter {
       ctx.lineJoin = 'round'
       ctx.lineWidth = 3.3
       ctx.globalAlpha = alpha
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)'
+      ctx.strokeStyle = this.ink.halo
       ctx.strokeText(text, x, y)
       ctx.fillStyle =
         citation || size >= 12.5
-          ? '#142238'
+          ? this.ink.title
           : overview || size === 11.2
-            ? '#26384F'
-            : '#475970'
+            ? this.ink.region
+            : this.ink.caption
       ctx.fillText(text, x, y)
       return true
     }

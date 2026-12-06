@@ -2,6 +2,10 @@ import type { Kind, Source, Insight } from './types'
 
 export type Lens = 'all' | 'conflict' | 'detox' | 'bridge'
 
+export const lensNames: Record<Lens, string> = {
+  all: '脑区总览', conflict: '观点分歧', detox: '时效更新', bridge: '跨界关联',
+}
+
 export function matchesLens(lens: Lens, kind: Kind) {
   return (
     lens === 'all' || lens === kind || (lens === 'conflict' && kind === 'live')

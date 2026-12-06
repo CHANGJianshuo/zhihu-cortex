@@ -89,5 +89,6 @@ export interface ChatTurn {
   key: number
   question: string
   result?: ChatAnswer
+  evidence?: Source[] // Source snapshots for restoring pins after the graph changes.
   error?: string
 }

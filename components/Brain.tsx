@@ -1,6 +1,7 @@
 'use client'
 
 import { useEffect, useMemo, useRef } from 'react'
+import type { Theme } from '../lib/domains'
 import type { Graph, BrainHighlight } from '../lib/types'
 import { CorticalLayer } from './anatomy/layer'
 import { clamp, transform, type Camera } from './cortex-geometry'
@@ -16,6 +17,7 @@ import { CortexPainter } from './cortex-painter'
 
 export type BrainView = 'global' | 'left' | 'right' | 'top'
 export interface BrainProps {
+  theme?: Theme
   graph: Graph | null
   layout?: ReturnType<typeof makeLayout>
   citations?: { rank: number; id: string }[]
@@ -77,7 +79,7 @@ export default function Brain(props: BrainProps) {
       hoverSpeed = 1
     let cursor: { x: number; y: number } | null = null
     let energizedAt = -Infinity
-    let old = state.current.props,
+    let old: BrainProps = { ...state.current.props, focusId: null, selectedId: null, activeHighlight: null },
       oldLayout = state.current.layout
     const resize = () => {
       const box = canvas.getBoundingClientRect()
@@ -131,8 +133,7 @@ export default function Brain(props: BrainProps) {
         })
         lastInteractionTime = time
       } else if (
-        old.graph &&
-        old.personalOnly === p.personalOnly &&
+        p.graph &&
         ((p.focusId &&
           (old.focusId !== p.focusId || old.focusKey !== p.focusKey)) ||
           (p.selectedId && old.selectedId !== p.selectedId))
@@ -181,6 +182,7 @@ export default function Brain(props: BrainProps) {
         network.sites.length > 0,
         p.domainFilter ?? network.byId.get(p.selectedId ?? '')?.domain,
         p.activeHighlight?.domains,
+        p.theme === 'dark',
       )
       painter.draw(w, h, dpr, camera, network, {
         ...p,

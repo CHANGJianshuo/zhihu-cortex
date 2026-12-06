@@ -1,6 +1,8 @@
 import type { CSSProperties } from 'react'
 
 const paths = {
+  sun: 'M12 2v2m0 16v2M2 12h2m16 0h2M5 5l1.5 1.5m11 11L19 19M5 19l1.5-1.5m11-11L19 5M16 12a4 4 0 1 1-8 0 4 4 0 0 1 8 0Z',
+  moon: 'M20.7 13.1A8.8 8.8 0 0 1 10.9 3.3a8.8 8.8 0 1 0 9.8 9.8Z',
   search: 'M20 20l-4.7-4.7M17 10.5a6.5 6.5 0 1 1-13 0 6.5 6.5 0 0 1 13 0Z',
   left: 'm14 6-6 6 6 6',
   right: 'm10 6 6 6-6 6',
@@ -61,5 +63,5 @@ export function Icon({
 }
 
 export function Mark() {
-  return <span className="brand-mark" aria-hidden="true">知</span>
+  return <span className="brand-mark" aria-hidden="true"><Icon name="orbit" size={21} /></span>
 }

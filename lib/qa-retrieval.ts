@@ -14,22 +14,22 @@ function documentFrequencies(sources: Source[]) {
   frequencies.set(sources, counts)
   return counts
 }
-export function rankSources(
+export function retrievalQuery(question: string, previous = '') {
+  const followUp = /这篇|这个|刚才|上面|上文|上述|提到|继续|这两|这几|这[些种]|第一步|先试哪一步|展开|第\s*[一二三四五六七八九十0-9]+\s*点|那我|精力有限|提前避开|还有哪些/.test(question)
+  return previous && followUp ? previous + ' ' + question : question
+}
+
+export function advisorSources(
   graph: Graph,
   question: string,
-  personalOnly: boolean,
   focusId?: string | null,
-  previousQuestion = '',
-  minimumRelevance = 0.32,
+  previous = '',
+  anchorIds: string[] = [],
 ) {
   const query = question.trim()
   if (!query) return []
-  const contextual =
-    /这篇|这个|刚才|上面|上述|提到|继续|这两|这几|这[些种]|引用|结合|第一步|先试哪一步|精力有限|提前避开|还有哪些/.test(
-      query,
-    )
-  const subject =
-    previousQuestion && contextual ? previousQuestion + ' ' + query : query
+  const subject = retrievalQuery(query, previous)
+  const contextual = subject !== query || /这篇|结合|引用/.test(query)
   const inferred = classify(subject, '').cluster
   const counts = documentFrequencies(graph.sources)
   const topic = subject.replace(
@@ -42,14 +42,13 @@ export function rankSources(
   )
   const total = weight.reduce((a, b) => a + b, 0) || 1
   const focus = graph.sources.find(
-    (s) => s.id === focusId && (!personalOnly || s.origin === 'personal'),
+    (s) => s.id === focusId,
   )
   const insight = graph.insights.find((i) => i.id === focusId)
-  const linked = new Set(insight?.sources)
+  const linked = new Set([...(insight?.sources ?? []), ...anchorIds])
   const candidates = []
   for (const s of graph.sources) {
     if (
-      (personalOnly && s.origin !== 'personal') ||
       !s.text.trim() ||
       s.id.startsWith('question-')
     )
@@ -81,68 +80,41 @@ export function rankSources(
           ? 0.38
           : 0
     const history =
-      contextual && previousQuestion
-        ? affinity(previousQuestion, s.title + body.slice(0, 100))
+      contextual && previous
+        ? affinity(previous, s.title + body.slice(0, 100))
         : 0
     if (
       !coverage &&
       !namedDomain &&
       !subject.includes(s.cluster) &&
-      !(contextual && (context || history))
+      !linked.has(s.id) && !(contextual && (context || history))
     )
       continue
     const relevance =
-      similarity + topical * 0.7 + context * (contextual ? 1 : 0.12) + history
-    if (relevance < minimumRelevance) continue
+      similarity + topical * 0.7 + context * (contextual || linked.has(s.id) ? 1 : 0.12) + history
+    if (relevance < (s.origin === 'personal' ? 0.24 : 0.32)) continue
     const score =
       relevance * (s.origin === 'personal' ? 2.4 : 1) +
-      Math.min(9, Math.log1p(Math.max(0, s.votes ?? 0))) * 0.018
+      Math.min(10, Math.log1p(Math.max(0, s.votes ?? 0))) * (s.origin === 'personal' ? 0.018 : 0.085)
     candidates.push({ s, score })
   }
   candidates.sort((a, b) => b.score - a.score || a.s.id.localeCompare(b.s.id))
   const ids = new Set<string>(),
     urls = new Set<string>()
-  return candidates
+  const ranked = candidates
     .filter(({ s }) => {
       if (ids.has(s.id) || urls.has(s.url)) return false
       ids.add(s.id)
       urls.add(s.url)
       return true
     })
-    .slice(0, 6)
     .map((c) => c.s)
-}
-// Two relevant saves are enough for a grounded answer, even in the wider scope.
-export function advisorSources(
-  graph: Graph,
-  question: string,
-  personalOnly: boolean,
-  focusId?: string | null,
-  previousQuestion = '',
-) {
-  const saved = rankSources(
-    graph,
-    question,
-    true,
-    focusId,
-    previousQuestion,
-    0.24,
-  )
-  if (saved.length >= 2 || personalOnly) return saved
-  const extra = rankSources(
-    graph,
-    question,
-    false,
-    focusId,
-    previousQuestion,
-    0.32,
-  )
-  return [
-    ...saved,
-    ...extra.filter(
-      (s) => !saved.some((p) => p.id === s.id || p.url === s.url),
-    ),
-  ].slice(0, 6)
+  // Keep the two sides of a selected insight available even when one is a community post.
+  const anchored = [...ranked.filter(s => linked.has(s.id)), ...ranked.filter(s => !linked.has(s.id))]
+  const saved = anchored.filter(s => s.origin === 'personal')
+  const extras = anchored.filter(s => s.origin !== 'personal')
+  const savedSlots = Math.max(4, 6 - extras.length)
+  return [...saved.slice(0, savedSlots), ...extras].slice(0, 6)
 }
 export function highlightFor(
   posts: { id: string; domain: string; cluster: string }[],
