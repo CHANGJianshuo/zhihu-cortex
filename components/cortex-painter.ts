@@ -62,6 +62,12 @@ const lightBin = (front: number, back: number) =>
   front === back ? 0 : 1 + Math.round(((front - 0.58) * 5) / 0.42)
 const binLight = (bin: number, back: number) =>
   bin === 0 ? back : 0.58 + (0.42 * (bin - 1)) / 5
+const tractInk = {
+  trunk: { width: 1.05, alpha: 0.56 },
+  dendrite: { width: 0.74, alpha: 0.38 },
+  gyral: { width: 0.86, alpha: 0.52 },
+  insight: { width: 1, alpha: 0.52 },
+}
 const subtopicZoom = 1.16
 const answerZoom = 1.72
 const TAU = 2 * Math.PI
@@ -110,6 +116,18 @@ function starSprite(color: string, dark: boolean) {
   ctx.fillStyle = '#FFFFFF'
   ctx.fill()
   return sprite
+}
+
+// The diffuse and crisp passes share exactly the same cubic path.
+function strokeLight(ctx: CanvasRenderingContext2D) {
+  const alpha = ctx.globalAlpha,
+    width = ctx.lineWidth
+  ctx.globalAlpha = alpha * 0.075
+  ctx.lineWidth = width + 1.7
+  ctx.stroke()
+  ctx.globalAlpha = alpha
+  ctx.lineWidth = width
+  ctx.stroke()
 }
 
 function gradient(
@@ -189,14 +207,13 @@ function prepareScene(layout: Layout, state: VisibleState) {
       : undefined
   const ranks = new Map(state.citations?.map((c) => [c.id, c.rank]))
   const highlight = state.activeHighlight
-  const surface = [...layout.vertices, ...layout.sites.filter((s) => s.insight)]
   const focus = [
     state.hover,
     selectedSite,
     layout.byId.get(state.focusId ?? ''),
   ].filter(Boolean)
-  const sites = surface.map((site) => {
-    const eligible = allowed.has(site) || (layout.preview && !site.relay)
+  const sites = layout.sites.map((site) => {
+    const eligible = !site.relay && (allowed.has(site) || layout.preview)
     const structural = site.relay && (!state.personalOnly || layout.preview)
     const emphasized = focus.some(
       (s) =>
@@ -244,6 +261,7 @@ function prepareScene(layout: Layout, state: VisibleState) {
       emphasized,
       nz: 0,
       front: 1,
+      far: false,
       title,
       rank,
       lit,
@@ -273,7 +291,11 @@ function prepareScene(layout: Layout, state: VisibleState) {
     }
   })
   const bySite = new Map(sites.map((s) => [s.site, s]))
-  const fibers = layout.fibers.flatMap((fiber) => {
+  const fibers = (
+    state.personalOnly && !layout.preview
+      ? layout.personalFibers
+      : layout.fibers
+  ).flatMap((fiber) => {
     const from = bySite.get(fiber.from)!,
       to = bySite.get(fiber.to)!
     if (
@@ -285,7 +307,7 @@ function prepareScene(layout: Layout, state: VisibleState) {
       (from.inDomain || to.inDomain) &&
       (fiber.insight
         ? !categoryLens || lensIds.has(fiber.insight.id)
-        : from.visible || to.visible)
+        : layout.preview || from.visible || to.visible)
     const chosen = !!fiber.insight && fiber.insight.id === active?.id
     const winner =
       chosen &&
@@ -300,17 +322,9 @@ function prepareScene(layout: Layout, state: VisibleState) {
       : from.color
     const focused =
       chosen || from.emphasized || to.accent || from.cited || from.featured
-    const spoke = from.site.kind === 'node' && !fiber.insight && !fiber.local
-    let width = 1.35,
-      alpha = 0.72
-    if (fiber.local) {
-      width = 0.82
-      alpha = focused ? 0.72 : 0.42
-    } else if (fiber.insight) alpha = winner ? 0.95 : 0.5
-    else if (spoke) {
-      width = focused ? 1 : 0.65
-      alpha = focused ? 0.68 : fiber.core ? 0.43 : 0.14
-    }
+    const { width, alpha } = tractInk[fiber.kind]
+    const litAlpha =
+      fiber.kind === 'dendrite' && focused ? 0.82 : winner ? 0.92 : alpha
     return [
       {
         fiber,
@@ -319,9 +333,8 @@ function prepareScene(layout: Layout, state: VisibleState) {
         visible,
         color,
         chosen,
-        width,
-        alpha: alpha * (visible ? 1 : 0.14),
-        detail: spoke && !focused && !fiber.core,
+        width: winner ? 1.35 : width,
+        alpha: litAlpha * (visible ? 1 : 0.14),
         temporal: 1,
         c1: point(),
         c2: point(),
@@ -334,63 +347,25 @@ function prepareScene(layout: Layout, state: VisibleState) {
       f.color,
       f.width,
       f.alpha,
-      !!f.detail,
       f.fiber.insight?.kind === 'bridge' ? f.fiber.insight.id : '',
     ].join('|')
     const group = tracts.get(key)
     if (group) group.push(f)
     else tracts.set(key, [f])
   }
-  // Batch adjacent segments with identical ink. Depth bins only quantize
-  // lighting; endpoints in the time-lapse transition retain continuous alpha.
-  const mesh = (edges: Layout['meshEdges'], silhouette = false) => {
-    const groups = new Map<
-      string,
-      {
-        color: string
-        width: number
-        alpha: number
-        edges: { a: (typeof sites)[number]; b: (typeof sites)[number] }[]
-      }
-    >()
-    for (const edge of edges) {
-      const a = bySite.get(edge.from)!,
-        b = bySite.get(edge.to)!
-      const intra = edge.kind === 'intra',
-        lobe = edge.kind === 'lobe'
-      const emphasized = a.emphasized && b.emphasized
-      const color = silhouette || (!intra && !lobe) ? ink.fiber : a.color
-      const width = silhouette ? 0.62 : intra ? 0.95 : lobe ? 0.78 : 0.65
-      const visibility = Math.min(1, a.opacity, b.opacity)
-      const alpha = silhouette
-        ? 0.055
-        : (intra ? (emphasized ? 0.85 : 0.56) : lobe ? 0.36 : 0.18) *
-          visibility *
-          (layout.preview ? 1.45 : a.site.relay || b.site.relay ? 0.62 : 1)
-      const key = color + ',' + width + ',' + alpha
-      const group = groups.get(key) ?? { color, width, alpha, edges: [] }
-      group.edges.push({ a, b })
-      groups.set(key, group)
-    }
-    return [...groups.values()]
-  }
-  const meshGroups = mesh(
-    state.personalOnly && !layout.preview
-      ? layout.personalMeshEdges
-      : layout.meshEdges,
-  )
-  const silhouette = mesh(layout.meshEdges, true)
   const dots = new Map<string, typeof sites>()
   const hubs: typeof sites = []
   for (const m of sites) {
     if (!m.eligible && !(layout.preview && m.site.relay)) continue
-    if (
-      !m.site.relay &&
-      (m.site.kind !== 'node' || m.accent || m.cited || m.featured)
-    ) {
+    if (m.site.kind !== 'node' || m.accent || m.cited || m.featured) {
       hubs.push(m)
     } else {
-      const key = m.color + m.opacity + !!m.site.personal + !!m.site.relay
+      const key =
+        m.color +
+        m.opacity +
+        !!m.site.personal +
+        !!m.site.relay +
+        ((m.site.votes ?? 0) >= 1000)
       const group = dots.get(key)
       if (group) group.push(m)
       else dots.set(key, [m])
@@ -401,8 +376,6 @@ function prepareScene(layout: Layout, state: VisibleState) {
     bySite,
     fibers,
     tracts,
-    meshGroups,
-    silhouette,
     dots,
     hubs,
     citations: sites
@@ -450,7 +423,7 @@ export class CortexPainter {
       if (
         m.temporal <= 0.35 ||
         !m.eligible ||
-        (!m.accent && m.nz < -0.1) ||
+        (!m.accent && m.far) ||
         !m.inDomain ||
         (!m.visible && !m.accent && !m.cited)
       )
@@ -523,28 +496,28 @@ export class CortexPainter {
     this.staticKey = staticKey
 
     const T = transform(camera, w, h)
-    const back = 0.11 * clamp(1 - (camera.zoom - 1.12) / 0.6, 0.015, 1)
+    const back = 0.2 - 0.17 * clamp((camera.zoom - 1.25) / 0.75, 0, 1)
     const detail = clamp(camera.zoom - 1, 0, 1)
     for (const m of this.scene.sites) {
       const s = m.site,
         n = s.normal
       m.nz = T.sb * n[1] + T.cb * (T.sa * n[0] + T.ca * n[2])
-      m.front = m.nz >= -0.06 ? 0.58 + 0.42 * clamp(m.nz, 0, 1) : back
       m.temporal = siteTemporal(m.timing, cutoff)
       T.project(s.p, 1, m.p)
+      m.far = m.nz < -0.15 && m.p.z < -0.12
+      m.front = m.far ? back : 0.58 + 0.42 * clamp(m.nz, 0, 1)
       if (s.kind === 'node') {
         m.radius =
-          (s.personal ? 2.2 + 0.6 * detail : 1.9 + 0.7 * detail) *
+          (s.personal ? 1.75 + 0.6 * detail : 1.45 + 0.6 * detail) *
           (0.72 + 0.28 * m.temporal)
-      } else if (s.relay) m.radius = 1.55
-      else
+      } else
         m.radius =
           s.level === 1
-            ? 5
+            ? 3.2
             : s.level === 2
               ? camera.zoom >= subtopicZoom
-                ? 4.2
-                : 3.1
+                ? 3.6
+                : 2.5
               : 3.5
       if (w < 540 && !m.accent && !m.cited && !m.featured)
         m.radius *= s.kind === 'node' ? 0.76 : 0.87
@@ -552,10 +525,7 @@ export class CortexPainter {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.globalAlpha = 1
     ctx.clearRect(0, 0, w, h)
-    if (state.personalOnly || cutoff != null)
-      this.drawMesh(this.scene.silhouette, true, back)
-    this.drawMesh(this.scene.meshGroups, false, back)
-    this.drawFibers(T, this.scene, camera.zoom, back)
+    this.drawFibers(T, this.scene, back)
     this.drawSites(this.scene, state, camera.zoom, back)
     this.placedLabels.length = 0
     if (w >= 420 && state.view === 'top') {
@@ -578,50 +548,12 @@ export class CortexPainter {
         })
       })
     }
-    this.drawCitations(T, this.scene, state)
+    this.drawCitations(this.scene, state)
     this.graphLabels(this.scene, state, camera.zoom, w, h)
     ctx.globalAlpha = 1
   }
 
-  private drawMesh(
-    groups: Scene['meshGroups'],
-    silhouette: boolean,
-    back: number,
-  ) {
-    const ctx = this.ctx
-    type Edge = Scene['meshGroups'][number]['edges'][number]
-    const bins: Edge[][] = Array.from({ length: 7 }, () => [])
-    const trace = ({ a, b }: Edge) => {
-      ctx.moveTo(a.p.x, a.p.y)
-      ctx.lineTo(b.p.x, b.p.y)
-    }
-    for (const group of groups) {
-      ctx.strokeStyle = group.color
-      ctx.lineWidth = group.width
-      for (const edge of group.edges) {
-        const { a, b } = edge,
-          temporal = silhouette ? 1 : Math.min(a.temporal, b.temporal)
-        if (temporal <= 0.01) continue
-        const front = Math.min(a.front, b.front)
-        if (temporal < 1) {
-          ctx.globalAlpha = group.alpha * front * temporal
-          ctx.beginPath()
-          trace(edge)
-          ctx.stroke()
-        } else bins[lightBin(front, back)].push(edge)
-      }
-      for (const [i, bin] of bins.entries()) {
-        if (!bin.length) continue
-        ctx.globalAlpha = group.alpha * binLight(i, back)
-        ctx.beginPath()
-        for (const edge of bin) trace(edge)
-        ctx.stroke()
-        bin.length = 0
-      }
-    }
-  }
-
-  private drawFibers(T: View, scene: Scene, zoom: number, back: number) {
+  private drawFibers(T: View, scene: Scene, back: number) {
     const ctx = this.ctx
     const bins: Scene['fibers'][] = Array.from({ length: 7 }, () => [])
     const trace = (f: Scene['fibers'][number]) => {
@@ -647,13 +579,13 @@ export class CortexPainter {
           : first.color
       for (const f of group) {
         f.temporal = Math.min(f.from.temporal, f.to.temporal)
-        if (f.temporal <= 0.01 || (f.detail && zoom < 1.22)) continue
+        if (f.temporal <= 0.01) continue
         const front = Math.min(f.from.front, f.to.front)
         if (f.temporal < 1) {
           ctx.globalAlpha = f.alpha * front * f.temporal
           ctx.beginPath()
           trace(f)
-          ctx.stroke()
+          strokeLight(ctx)
         } else bins[lightBin(front, back)].push(f)
       }
       for (const [index, bin] of bins.entries()) {
@@ -661,7 +593,7 @@ export class CortexPainter {
         ctx.globalAlpha = first.alpha * binLight(index, back)
         ctx.beginPath()
         for (const f of bin) trace(f)
-        ctx.stroke()
+        strokeLight(ctx)
         bin.length = 0
       }
     }
@@ -676,12 +608,19 @@ export class CortexPainter {
     const ctx = this.ctx
     const paint = (m: Mark) => {
       const solid = m.site.personal || m.site.relay
-      ctx.lineWidth = solid ? 2 : 1.35
+      if (!solid) ctx.globalAlpha *= 0.72 + 0.28 * clamp(zoom - 1, 0, 1)
+      const glow = m.site.personal && (m.site.votes ?? 0) >= 1000
+      if (glow) {
+        ctx.shadowColor = m.color
+        ctx.shadowBlur = 2.6
+      }
+      ctx.lineWidth = solid ? 0.8 : 1.15
       ctx.fillStyle = solid ? m.color : this.ink.hollow
       ctx.strokeStyle = solid ? this.ink.hollow : m.color
       if (solid) ctx.stroke()
       ctx.fill()
       if (!solid) ctx.stroke()
+      if (glow) ctx.shadowBlur = 0
     }
     const bins: Mark[][] = Array.from({ length: 7 }, () => [])
     for (const group of scene.dots.values()) {
@@ -717,13 +656,11 @@ export class CortexPainter {
           color,
         )
         if (site.insight.adopted) {
-          ctx.strokeStyle = color
-          ctx.lineWidth = 1.3
-          ctx.beginPath()
-          ctx.moveTo(p.x - 2.4, p.y)
-          ctx.lineTo(p.x - 0.6, p.y + 1.8)
-          ctx.lineTo(p.x + 2.6, p.y - 1.9)
-          ctx.stroke()
+          ctx.fillStyle = color
+          ctx.font = '600 8px ' + fontStack
+          ctx.textAlign = 'center'
+          ctx.textBaseline = 'middle'
+          ctx.fillText('✓', p.x, p.y)
         }
         continue
       }
@@ -733,27 +670,24 @@ export class CortexPainter {
         paint(m)
         continue
       }
+      if (site.level === 1) this.star(p.x, p.y, 26, color)
       ctx.fillStyle = color
-      ctx.strokeStyle = this.ink.hollow
-      ctx.lineWidth = 2.4
-      ctx.stroke()
-      if (site.level === 1) {
-        ctx.shadowBlur = 5
-        ctx.shadowColor = color
-      }
+      ctx.shadowColor = color
+      ctx.shadowBlur = site.level === 1 ? 6 : 3
       ctx.fill()
-      if (site.level === 1) ctx.shadowBlur = 0
-      if (site.level === 1 || zoom >= subtopicZoom) {
+      ctx.shadowBlur = 0
+      if (site.level === 2 && zoom >= subtopicZoom) {
         ctx.beginPath()
-        circle(ctx, p.x, p.y, site.level === 1 ? 8.2 : 6.5)
+        circle(ctx, p.x, p.y, radius + 1.8)
         ctx.strokeStyle = color
-        ctx.lineWidth = 1.3
+        ctx.lineWidth = 0.72
+        ctx.globalAlpha *= 0.65
         ctx.stroke()
       }
     }
   }
 
-  private drawCitations(T: View, scene: Scene, state: VisibleState) {
+  private drawCitations(scene: Scene, state: VisibleState) {
     if (!scene.citations.length) return
     const marks = scene.citations.filter((m) => m.temporal > 0.01),
       ctx = this.ctx
@@ -778,28 +712,6 @@ export class CortexPainter {
         m.badge.x = p.x + r * Math.cos(j * 2.4)
         m.badge.y = p.y + r * Math.sin(j * 2.4)
       }
-      const prev = marks[i - 1]
-      if (!prev) continue
-      const alpha = Math.min(m.temporal, prev.temporal)
-      const a = prev.badge,
-        b = m.badge,
-        pa = prev.site.p,
-        pb = m.site.p
-      const control = T.project([
-        (pa[0] + pb[0]) * 0.35,
-        (pa[1] + pb[1]) * 0.4 + 0.35,
-        (pa[2] + pb[2]) * 0.36,
-      ])
-      ctx.beginPath()
-      ctx.moveTo(a.x, a.y)
-      ctx.quadraticCurveTo(control.x, control.y, b.x, b.y)
-      ctx.strokeStyle = this.ink.blue
-      ctx.globalAlpha = 0.13 * alpha
-      ctx.lineWidth = 4.6
-      ctx.stroke()
-      ctx.globalAlpha = 0.72 * alpha
-      ctx.lineWidth = 1.6
-      ctx.stroke()
     }
     for (const m of marks) {
       const { x, y } = m.badge,
@@ -869,7 +781,7 @@ export class CortexPainter {
         p.y > h
       )
         continue
-      if (!m.accent && (!m.lit || !m.visible || m.nz < -0.1)) continue
+      if (!m.accent && (!m.lit || !m.visible || m.far)) continue
       let rank: number,
         size: number,
         alpha = 1

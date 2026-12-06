@@ -220,7 +220,7 @@ function checkBrainPalettes(graph) {
       const color=domainColor(site.domain,dark)
       assert.ok(site.personal ? fills.has(color) : outlines.has(color), theme+' answer marker in '+site.domain)
     }
-    assert.ok(painter.scene.meshGroups.some(g=>g.edges.length && outlines.has(g.color)),theme+' mesh ink')
+    assert.ok(painter.scene.fibers.some(f=>outlines.has(f.color)),theme+' neural tract ink')
     assert.ok(outlines.has(dark ? 'rgba(6, 10, 15, 0.92)' : 'rgba(255, 255, 255, 0.95)'))
     assert.ok(labels.some(row => row[3] === (dark ? '#ECF2F8' : '#142238')))
     const positions = labels.map(row => row.slice(0, 3))
@@ -234,7 +234,7 @@ function checkTemporalPlayback(graph, advance) {
   const { makeLayout } = require('../components/cortex-layout.ts')
   const Brain = require('../components/Brain.tsx').default
   const layout = makeLayout(graph, 'content')
-  const site = layout.byId.get(graph.sources[0].id)
+  const site = layout.fibers.find(f=>f.kind==='dendrite' && f.from.level===2 && f.to.at!=null).to
   const at = site.at
   assert.equal(siteTemporal(site, at - 0.36), 0)
   assert.ok(Math.abs(siteTemporal(site, at - 0.175) - 0.5) < 1e-9)
@@ -254,7 +254,7 @@ function checkTemporalPlayback(graph, advance) {
   const scene = painter.scene
   const mark = scene.bySite.get(site)
   const radius = mark.radius
-  const fiber = scene.fibers.find(f => f.from === mark && f.to.site.kind === 'cluster')
+  const fiber = scene.fibers.find(f => f.to === mark && f.from.site.level===2)
   assert.ok(fiber)
   draw(at - 0.175)
   assert.equal(painter.scene, scene, 'Scrubbing must reuse the prepared geometry')
@@ -312,130 +312,148 @@ function checkTemporalPlayback(graph, advance) {
 }
 
 // Validate the actual geometry used by the painter and pointer hit tests.
+// Check the full geometry, including the separately rebuilt bookmark-only arbor.
 function checkConnectome(layout, graph) {
+  const { surface } = require('../components/cortex-geometry.ts')
+  const { position, distanceSq, minus, cross, dot } = require('../components/connectome-surface.ts')
+  const { restingLayout, curvePoint } = require('../components/cortex-layout.ts')
   const { domainOf } = require('../lib/domains.ts')
-  const { restingLayout } = require('../components/cortex-layout.ts')
-  const dot = (a, b) => a.reduce((n, x, i) => n + x * b[i], 0)
-  const d2 = (a, b) => (a[0] - b[0]) ** 2 + (a[1] - b[1]) ** 2 + (a[2] - b[2]) ** 2
-  const part = (s) => [s.locus ?? 'cortex', s.side].join('/')
-  const members = layout.sites.filter((s) => s.kind === 'node')
-  assert.equal(members.length, graph.sources.length)
-  assert.equal(new Set(members.map((s) => s.id)).size, graph.sources.length)
-  const neighbors = new Map(layout.vertices.map((s) => [s, new Set()]))
-  for (const { from, to } of [...layout.meshEdges, ...layout.fibers]) {
-    if (!from.relay && !to.relay && !from.insight && !to.insight) {
-      neighbors.get(from).add(to)
-      neighbors.get(to).add(from)
-    }
+  const locations = new Set(layout.sites)
+  const answers = layout.sites.filter((s) => s.kind === 'node')
+  assert.deepEqual(new Set(answers.map((s) => s.id)), new Set(graph.sources.map((s) => s.id)))
+  assert.ok(layout.sites.every((s) => !s.relay))
+  const inner = answers.filter((s) => s.depth < 0.88).length
+  assert.ok(inner >= answers.length * 0.2 && answers.length - inner >= answers.length * 0.5)
+  let min = Infinity
+  for (const [i, s] of answers.entries()) {
+    assert.ok(s.depth >= 0.72 && s.depth <= 1.01 && (s.depth < 0.88 || s.depth >= 0.89))
+    assert.ok(Math.abs(Math.hypot(...s.tangent) - 1) < 1e-6)
+    const radial = position(s, s, s.depth).p
+    assert.ok(distanceSq(s.p, radial) < 0.08 ** 2, 'only local centre decollision is allowed')
+    for (let j = 0; j < i; j++) min = Math.min(min, distanceSq(s.p, answers[j].p))
   }
-  for (const s of layout.vertices) {
-    assert.ok(Math.abs(Math.hypot(...s.normal) - 1) < 1e-8, 'unit outward normal')
-    if (s.relay) {
-      assert.ok(!layout.byId.has(s.id) && !s.label)
-      continue
-    }
-    assert.ok(neighbors.get(s).size >= 2, 'two distinct real neighbors for ' + s.id)
-    if (s.kind === 'node') assert.equal(s.cluster?.cluster?.level, 1)
-    if (!s.locus) {
-      const d = domainOf(s.domain)
-      assert.equal(s.side, d.side === 'left' ? -1 : 1)
+  assert.ok(min >= 0.016 ** 2 - 1e-10)
+  for (const hub of layout.sites.filter((s) => s.level === 1)) {
+    assert.ok(hub.depth >= 0.48 && hub.depth <= 0.56)
+    if (hub.locus) continue
+    const d = domainOf(hub.domain)
+    assert.deepEqual(hub.p, surface(d.u, d.v, hub.side, 0.52))
+    const rows = answers.filter((s) => s.cluster.cluster === hub)
+    assert.ok(
+      rows.reduce((n, s) => n + (s.u - d.u) ** 2 + (s.v - d.v) ** 2, 0) <
+        rows.reduce((n, s) => n + (s.u + d.u) ** 2 + (s.v - (1 - d.v)) ** 2, 0),
+      'lobe orientation',
+    )
+  }
+  for (const hub of layout.sites.filter((s) => s.level === 2))
+    assert.ok(hub.depth >= 0.66 && hub.depth <= 0.78)
+  for (const personal of [false, true]) {
+    const fibers = personal ? layout.personalFibers : layout.fibers
+    const rows = answers.filter((s) => !personal || s.personal)
+    const real = new Set(rows.flatMap((s) => [s, s.cluster, s.cluster.cluster]))
+    const neighbors = new Map([...real].map((s) => [s, new Set()]))
+    const parent = new Map(),
+      children = new Map(),
+      ports = new Map()
+    for (const e of fibers) {
+      const { from, to, controls } = e
+      assert.ok(locations.has(from) && locations.has(to) && from !== to)
+      assert.equal(controls[0], from.p)
+      assert.equal(controls[3], to.p)
+      const chord = minus(to.p, from.p)
+      assert.ok(controls.every((p) => p.every(Number.isFinite)))
       assert.ok(
-        Math.hypot(s.u - d.u, s.v - d.v) < 1.0,
-        'cortical patch bounded about its own domain',
+        Math.hypot(...cross(chord, minus(controls[1], from.p))) +
+          Math.hypot(...cross(chord, minus(controls[2], from.p))) >
+          1e-10,
+        'curved control polygon',
       )
-      assert.ok(s.p[0] * s.side > 0)
-      assert.ok(Math.abs(s.u) <= 0.96 && s.v >= 0.04 && s.v <= 0.96)
-    }
-  }
-  for (const region of layout.sites.filter((s) => s.level === 1 && !s.locus)) {
-    const d = domainOf(region.domain)
-    const patch = members.filter((s) => s.cluster.cluster === region)
-    // The patch must occupy the end of the chart named by its domain.
-    const sum = patch.reduce((n, s) => n + (s.u - d.u) ** 2 + (s.v - d.v) ** 2, 0)
-    const flipped = patch.reduce((n, s) => n + (s.u + d.u) ** 2 + (s.v - (1 - d.v)) ** 2, 0)
-    assert.ok(sum < flipped, region.label + ' anatomical orientation')
-  }
-  let minSq = Infinity
-  members.forEach((a, i) => {
-    for (let j = 0; j < i; j++) {
-      const b = members[j]
-      if (a.locus === b.locus && a.side === b.side) minSq = Math.min(minSq, d2(a.p, b.p))
-    }
-  })
-  assert.ok(minSq >= 0.032 ** 2, 'minimum surface spacing ' + Math.sqrt(minSq))
-
-  const meshIds = new Map(layout.vertices.map((s, i) => [s, i]))
-  const key = (a, b) =>
-    Math.min(meshIds.get(a), meshIds.get(b)) * meshIds.size +
-    Math.max(meshIds.get(a), meshIds.get(b))
-  const full = new Set()
-  for (const [edges, personal] of [
-    [layout.meshEdges, false],
-    [layout.personalMeshEdges, true],
-  ]) {
-    const used = new Set()
-    const parts = new Map()
-    for (const s of layout.vertices) {
-      if (personal && (s.relay || (!s.level && !s.personal))) continue
-      const group = parts.get(part(s)) ?? []
-      group.push(s)
-      parts.set(part(s), group)
-    }
-    for (const edge of edges) {
-      const { from, to } = edge,
-        id = key(from, to)
-      assert.ok(from !== to && !used.has(id), 'unique undirected edge')
-      used.add(id)
-      if (personal) assert.ok([from, to].every((s) => !s.relay && (s.level || s.personal)))
-      if (edge.kind === 'vermis') {
-        assert.ok(
-          [from, to].every((s) => s.locus === 'cerebellum' && Math.abs(s.p[0]) < 0.14) &&
-            from.side !== to.side,
-        )
+      if (e.kind === 'insight') {
+        assert.deepEqual([from.id, to.id], e.insight.sources.slice(0, 2))
+        assert.deepEqual(layout.byId.get(e.insight.id).p, curvePoint(controls, 0.5))
+        if (personal) assert.ok(from.personal && to.personal)
         continue
       }
-      assert.equal(part(from), part(to))
-      const length = d2(from.p, to.p)
-      assert.ok(length <= (from.locus ? 0.22 : 0.26) ** 2 && dot(from.normal, to.normal) > 0.25)
-      const mid = from.p.map((x, k) => (x + to.p[k]) / 2)
-      const blocked = parts
-        .get(part(from))
-        .some(
-          (s) =>
-            s !== from &&
-            s !== to &&
-            d2(s.p, mid) < (0.94 ** 2 * length) / 4 &&
-            dot(from.normal, s.normal) > 0.25,
-        )
-      assert.ok(!blocked, 'open Gabriel diameter')
+      assert.ok(neighbors.has(from) && neighbors.has(to) && !neighbors.get(from).has(to))
+      neighbors.get(from).add(to)
+      neighbors.get(to).add(from)
+      if (e.kind === 'dendrite') {
+        assert.equal(to.kind, 'node')
+        assert.ok(from === to.cluster || from.cluster === to.cluster)
+        assert.ok(from.depth <= to.depth && !parent.has(to))
+        parent.set(to, from)
+        children.set(from, (children.get(from) ?? 0) + 1)
+      } else if (e.kind === 'gyral') {
+        assert.ok(from.depth >= 0.87 && to.depth >= 0.87)
+        assert.equal(from.locus, to.locus)
+        assert.equal(from.side, to.side)
+        assert.ok(Math.hypot(...chord) >= 0.022 && Math.hypot(...chord) <= 0.16)
+        for (const [s, t] of [
+          [from, to],
+          [to, from],
+        ]) {
+          const sign = Math.sign(dot(minus(t.p, s.p), s.tangent))
+          const used = ports.get(s) ?? new Set()
+          assert.ok(!used.has(sign), 'one ribbon per tangent direction')
+          used.add(sign)
+          ports.set(s, used)
+        }
+      } else assert.equal(e.kind, 'trunk')
     }
-    if (personal)
+    for (const e of fibers.filter((e) => e.kind === 'gyral'))
       assert.ok(
-        [...used].some((id) => !full.has(id)),
-        'personal mesh adds new local adjacencies',
+        ![...neighbors.get(e.from)].some((s) => neighbors.get(e.to).has(s)),
+        'no triangular ribbon loops',
       )
-    else for (const id of used) full.add(id)
+    for (const s of rows) {
+      assert.ok(neighbors.get(s).size >= 1 && neighbors.get(s).size <= 6)
+      assert.ok((children.get(s) ?? 0) <= 3)
+      let root = s
+      const path = new Set()
+      while (parent.has(root)) {
+        assert.ok(!path.has(root), 'acyclic dendrite')
+        path.add(root)
+        root = parent.get(root)
+      }
+      assert.equal(root, s.cluster, 'same-topic tree reaches its own hub')
+    }
+    for (const hub of [...real].filter((s) => s.level === 2)) {
+      assert.ok((children.get(hub) ?? 0) <= 6 && neighbors.get(hub).size <= 10)
+    }
+    const stack = [[...real][0]],
+      reached = new Set(stack)
+    while (stack.length)
+      for (const n of neighbors.get(stack.pop()))
+        if (!reached.has(n)) {
+          stack.push(n)
+          reached.add(n)
+        }
+    assert.equal(reached.size, real.size, 'every active lobe is connected')
+    if (graph.sources.length === 1809 && !personal) {
+      assert.ok(fibers.length >= 2700 && fibers.length <= 3300)
+      assert.ok([...neighbors.values()].filter((n) => n.size >= 2).length >= real.size * 0.95)
+    }
   }
-  const vermis = layout.meshEdges.filter((e) => e.kind === 'vermis').length
-  assert.ok(vermis >= 3 && vermis <= 4)
-  assert.equal(layout.fibers.filter((e) => e.projection).length, 4)
   const preview = restingLayout()
-  assert.ok(preview.preview && preview.vertices.length >= 400 && preview.vertices.length <= 440)
-  assert.equal(new Set(preview.vertices.map(part)).size, 5)
-  assert.ok(preview.meshEdges.length > preview.vertices.length)
-  assert.deepEqual(
-    preview.sites.filter((s) => s.kind === 'node'),
-    [],
+  assert.ok(
+    preview.preview &&
+      preview.sites.filter((s) => s.kind === 'node' && s.relay).length >= 370 &&
+      preview.sites.filter((s) => s.kind === 'node').length <= 390,
+  )
+  assert.equal(new Set(preview.sites.map((s) => [s.locus ?? 'cortex', s.side].join('/'))).size, 5)
+  assert.ok(
+    preview.fibers.every((f) => preview.sites.includes(f.from) && preview.sites.includes(f.to)),
   )
   console.log(
-    'PASS connectome, ' +
-      members.length +
+    'PASS organic connectome, ' +
+      answers.length +
       ' answers, ' +
-      layout.meshEdges.length +
-      ' surface edges, ' +
-      layout.personalMeshEdges.length +
-      ' personal edges, minimum spacing ' +
-      Math.sqrt(minSq).toFixed(4),
+      inner +
+      ' interior, ' +
+      layout.fibers.length +
+      ' cubic tracts, ' +
+      layout.personalFibers.length +
+      ' personal tracts',
   )
 }
 
@@ -445,10 +463,12 @@ function checkPaintedEdges(layout) {
   const { restingLayout } = require('../components/cortex-layout.ts')
   const camera = { yaw: 1.2, pitch: -0.12, zoom: 1.02 }
   const view = transform(camera, 900, 560)
-  const edge = layout.meshEdges.find(({ from, to }) =>
-    [from, to].every((s) => s.kind === 'node' && s.at != null && view.view(s.normal)[2] > 0.1),
+  const edge = layout.fibers.find(
+    ({ from, to, kind }) =>
+      kind === 'gyral' &&
+      [from, to].every((s) => s.kind === 'node' && s.at != null && view.view(s.normal)[2] > 0.1),
   )
-  assert.ok(edge, 'front-facing dated edge')
+  assert.ok(edge, 'front-facing dated gyral ribbon')
   const a = view.project(edge.from.p),
     b = view.project(edge.to.p)
   const alpha = []
@@ -465,13 +485,14 @@ function checkPaintedEdges(layout) {
         x0 = x
         y0 = y
       },
-      lineTo(x, y) {
-        if (x0 === a.x && y0 === a.y && x === b.x && y === b.y) onPath = true
+      lineTo() {
+        assert.fail('straight anatomical edge')
       },
       stroke() {
         if (onPath) alpha.push(this.globalAlpha)
       },
-      bezierCurveTo() {
+      bezierCurveTo(x1, y1, x2, y2, x, y) {
+        if (x0 === a.x && y0 === a.y && x === b.x && y === b.y) onPath = true
         curves++
       },
       createLinearGradient() {
@@ -498,10 +519,13 @@ function checkPaintedEdges(layout) {
   draw(layout)
   const full = Math.max(...alpha),
     macro = curves
-  assert.ok(full > 0.08)
+  assert.ok(
+    full > 0.08 && alpha.length >= 2 && Math.min(...alpha) < 0.1 * full,
+    'diffuse aura and crisp core share a curve',
+  )
   const endpoint = Math.max(edge.from.at, edge.to.at)
   draw(layout, { temporalCutoff: endpoint - 0.175 })
-  assert.ok(Math.abs(Math.max(...alpha) / full - 0.5) < 0.07, 'half-visible real mesh stroke')
+  assert.ok(Math.abs(Math.max(...alpha) / full - 0.5) < 0.07, 'half-visible cubic neural tract')
   draw(layout, { temporalCutoff: endpoint - 0.36 })
   assert.ok(
     alpha.length <= 1 && alpha.every((opacity) => opacity <= 0.055),
@@ -509,7 +533,7 @@ function checkPaintedEdges(layout) {
   )
   camera.zoom = 1.38
   draw(layout)
-  assert.ok(curves > macro, 'zoom reveals member spokes')
+  assert.equal(curves, macro, 'zoom retains the same bounded arbor')
   camera.zoom = 1.02
   draw(layout, { selectedId: edge.from.cluster.id })
   assert.ok(curves >= macro)
@@ -556,16 +580,16 @@ function checkSemanticZoom(graph) {
       if ([1.02, 1.38, 2.05].includes(zoom)) shots.push(view + ' ' + zoom + ' = ' + [majors, topics, answers].join('/'))
     }
     draw(1.02)
-    const back=painter.scene.sites.find(m=>m.site.kind==='node' && m.nz < -0.2)
-    assert.ok(back && Math.abs(back.front-0.11)<1e-9)
+    const back=painter.scene.sites.find(m=>m.site.kind==='node' && m.nz < -0.2 && m.p.z < -0.12)
+    assert.ok(back && Math.abs(back.front-0.20)<1e-9)
     draw(2.05)
-    assert.ok(back.front<0.002 && painter.pick(back.p.x,back.p.y)!==back.site,'back face fades and cannot be picked')
-    assert.ok(painter.placedLabels.every(b=>!b.site || painter.scene.bySite.get(b.site).nz>=-0.10))
+    assert.ok(back.front<=0.031 && painter.pick(back.p.x,back.p.y)!==back.site,'back face fades and cannot be picked')
+    assert.ok(painter.placedLabels.every(b=>!b.site || !painter.scene.bySite.get(b.site).far))
     const front=painter.scene.sites.find(m=>m.site.kind==='node' && m.nz>0.5 && m.p.x>5 && m.p.x<895 && m.p.y>5 && m.p.y<555)
     assert.ok(front && front.front>0.79 && painter.pick(front.p.x,front.p.y)===front.site)
     draw(1.38,{personalOnly:true})
-    assert.equal(painter.scene.meshGroups.flatMap(g=>g.edges).length,layout.personalMeshEdges.length)
-    assert.ok(painter.scene.meshGroups.every(g=>g.edges.every(({a,b})=>[a,b].every(m=>m.site.level || m.site.personal))))
+    assert.equal(painter.scene.fibers.length,layout.personalFibers.length)
+    assert.ok(painter.scene.fibers.every(f=>[f.from.site,f.to.site].every(s=>s.level || s.personal)))
     for (const zoom of [1.02, 1.38]) {
       for (const site of [layout.sites.find(s => s.kind === 'node'), layout.sites.find(s => s.level === 2)]) {
         assert.ok(draw(zoom, { hover: site }).includes(site), 'hover label at ' + zoom)

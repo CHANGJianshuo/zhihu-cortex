@@ -209,11 +209,11 @@ export function posteriorPoint(part: number, latitude: number, longitude: number
   return result
 }
 
-export function placeOnBrainstem(u: number, v: number, depth = 1) {
+export function placeOnBrainstem(u: number, v: number, depth = 1, attraction = 0.48) {
   const row = (1 - u) / 2
   const target = posteriorPoint(2, row, v)
   const opposite = posteriorPoint(2, row, v + 0.5)
-  const hit = settle(target, (posterior ??= posteriorSegments()).stem, Infinity, 0.48)
+  const hit = settle(target, (posterior ??= posteriorSegments()).stem, Infinity, attraction)
   for (const k of [0, 2]) {
     const center = (target[k] + opposite[k]) / 2
     hit.p[k] = center + (hit.p[k] - center) * depth
@@ -221,11 +221,11 @@ export function placeOnBrainstem(u: number, v: number, depth = 1) {
   return hit
 }
 
-export function placeOnCerebellum(u: number, v: number, side: number, depth = 1) {
+export function placeOnCerebellum(u: number, v: number, side: number, depth = 1, attraction = 0.48) {
   const center: Vec = [side * 0.42, -0.56, -0.78]
   const target = posteriorPoint(side < 0 ? 0 : 1, (u + 1) / 2, 0.75 - v)
   const index = (posterior ??= posteriorSegments())
-  const hit = settle(target, side < 0 ? index.left : index.right, Infinity, 0.48)
+  const hit = settle(target, side < 0 ? index.left : index.right, Infinity, attraction)
   for (let i = 0; i < 3; i++)
     hit.p[i] = center[i] + (hit.p[i] - center[i]) * depth
   return hit

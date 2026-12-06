@@ -130,10 +130,10 @@ async function check(tmp) {
     const site=batchLayout.byId.get(s.id), reordered=reversedLayout.byId.get(s.id)
     assert.deepEqual(site.p,reordered.p,'source positions survive a cache reordering')
     assert.equal(site.cluster.id,reordered.cluster.id)
-    assert.ok(batchLayout.fibers.some(e=>e.from===site && e.to===site.cluster))
+    assert.ok(batchLayout.fibers.some(e=>e.kind==='dendrite' && e.to===site && (e.from===site.cluster || e.from.cluster===site.cluster)))
   }
   assert.equal(batchLayout.sites.filter(s=>s.kind==='node').length,batch.length)
-  assert.ok(batchLayout.vertices.some(s=>s.relay) && batchLayout.vertices.filter(s=>s.relay).every(s=>!batchLayout.byId.has(s.id)))
+  assert.ok(batchLayout.fibers.every(e=>batchLayout.byId.get(e.from.id)===e.from && batchLayout.byId.get(e.to.id)===e.to && e.controls[0]===e.from.p && e.controls[3]===e.to.p))
   assert.deepEqual(batch.map(s => batchLayout.byId.get(s.id).year), [2015,2021,2025,2013,2021,undefined])
   const leap = {...batch[0], created:Date.UTC(2020, 6, 2)/1000}
   const late = {...batch[1], created:Date.UTC(2020, 11, 31, 23, 59)/1000}
