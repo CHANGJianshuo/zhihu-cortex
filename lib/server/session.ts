@@ -108,9 +108,11 @@ export function matchesState(actual: string, expected: string) {
 }
 export function validOrigin(req: NextRequest) {
   const origin = req.headers.get('origin')
+  const host = req.headers.get('host')
   return (
     (!origin ||
       origin === req.nextUrl.origin ||
+      (host !== null && origin === req.nextUrl.protocol + '//' + host) ||
       origin === new URL(redirectUri()).origin) &&
     req.headers.get('sec-fetch-site') !== 'cross-site'
   )
