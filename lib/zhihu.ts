@@ -4,6 +4,7 @@ import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
 import path from "node:path";
 
 export const cacheRoot = path.join(process.cwd(), ".runtime_cache");
+export const zhidaModel = "zhida-thinking-1p5";
 export const hash = (value: string) =>
   createHash("sha256").update(value).digest("hex");
 export function scope(uid: string) {
@@ -32,6 +33,56 @@ export async function writeCache(file: string, value: unknown) {
 type Params = Record<string, string | number>;
 type Row = Record<string, any>;
 export type { Row };
+
+/** Read complete JSON objects without treating braces in reasoning or strings as delimiters. */
+export function extractJsonObject(raw: string): Record<string, unknown> | null {
+  const starts = /<think>|\{/gi;
+  let first: Record<string, unknown> | null = null;
+  let match: RegExpExecArray | null;
+  while ((match = starts.exec(raw))) {
+    if (match[0] !== "{") {
+      const rest = raw.slice(starts.lastIndex);
+      const tags = /<\/?think>/gi;
+      let depth = 1;
+      let end: RegExpExecArray | null;
+      while ((end = tags.exec(rest))) {
+        depth += end[0][1] === "/" ? -1 : 1;
+        if (!depth) break;
+      }
+      // Some responses omit the closing tag and introduce the answer with a fence.
+      const boundary = end ?? /```(?:json)?[ \t]*\r?\n/i.exec(rest);
+      if (!boundary) break;
+      starts.lastIndex += boundary.index + boundary[0].length;
+      continue;
+    }
+    let depth = 1,
+      quoted = false;
+    for (let i = starts.lastIndex; i < raw.length; i++) {
+      const c = raw[i];
+      if (quoted && c === "\\") {
+        i++;
+        continue;
+      }
+      if (c === '"') quoted = !quoted;
+      else if (!quoted && c === "{") depth++;
+      else if (!quoted && c === "}" && --depth === 0) {
+        try {
+          const object = JSON.parse(raw.slice(match.index, i + 1)) as Record<
+            string,
+            unknown
+          >;
+          if (Array.isArray(object.items)) return object;
+          first ??= object;
+          starts.lastIndex = i + 1;
+        } catch {
+          // A prose brace can surround the actual payload. Try the next opening.
+        }
+        break;
+      }
+    }
+  }
+  return first;
+}
 
 export class Zhihu {
   paths = new Set<string>();
@@ -148,20 +199,20 @@ export class Zhihu {
     prompt: string,
     budget: { left: number },
     retries = true,
+    validate?: (parsed: unknown) => boolean,
   ): Promise<unknown> {
-    const model = "zhida-fast-1p5";
     const endpoint = "/v1/chat/completions";
     this.paths.add(endpoint);
     const file = path.join(
       scope(this.uid),
       "inference",
-      hash(model + prompt) + ".json",
+      hash(zhidaModel + prompt) + ".json",
     );
     const old = await readCache(file);
-    if (old) return old;
+    if (old !== null && (!validate || validate(old))) return old;
     return locked("model", async () => {
       const raced = await readCache(file);
-      if (raced) return raced;
+      if (raced !== null && (!validate || validate(raced))) return raced;
       const ledgerFile = path.join(cacheRoot, "model-usage.json");
       for (let attempt = 0; attempt < 3; attempt++) {
         const today = new Date(Date.now() + 8 * 3600000)
@@ -189,7 +240,7 @@ export class Zhihu {
           cache: "no-store",
           signal: AbortSignal.timeout(120000),
           body: JSON.stringify({
-            model,
+            model: zhidaModel,
             messages: [{ role: "user", content: prompt }],
             stream: false,
           }),
@@ -202,22 +253,24 @@ export class Zhihu {
           if (modelQuota && Number(modelQuota.RemainingQuota) <= 0)
             throw new Error("知乎平台今日直答配额已耗尽");
         }
-        if (
-          (resp.status === 429 || resp.status >= 500) &&
-          retries &&
-          budget.left > 0 &&
-          attempt < 2
-        ) {
+        const canRetry =
+          retries && budget.left > 0 && used + 1 < 100 && attempt < 2;
+        if ((resp.status === 429 || resp.status >= 500) && canRetry) {
           await delay(resp.status === 429 ? 61000 : 3250 * 2 ** attempt);
           continue;
         }
         if (!resp.ok) throw new Error("直答 HTTP " + resp.status);
         const json = await resp.json();
         const content = String(json.choices?.[0]?.message?.content ?? "");
-        const start = content.indexOf("{"),
-          end = content.lastIndexOf("}");
-        if (start < 0 || end <= start) throw new Error("直答未返回结构化结果");
-        const parsed = JSON.parse(content.slice(start, end + 1));
+        const parsed = extractJsonObject(content);
+        if (!parsed) {
+          if (canRetry) continue;
+          throw new Error("直答未返回结构化结果");
+        }
+        if (validate && !validate(parsed)) {
+          if (canRetry) continue;
+          return parsed;
+        }
         await writeCache(file, parsed);
         return parsed;
       }

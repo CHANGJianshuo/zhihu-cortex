@@ -1,10 +1,10 @@
 .env
 .env.*
 !.env.example
-.runtime_cache/
-.sessions/
-node_modules/
+.runtime_cache
+.sessions
+node_modules
 .next/
 *.tsbuildinfo
 *.log
-.codex-tasks/
+.codex-tasks

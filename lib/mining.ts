@@ -171,6 +171,92 @@ export function verifiedQuote(text: string, proposed: string): string | null {
     : null;
 }
 
+const str = (v: unknown) => (typeof v === "string" ? clean(v, 400) : "");
+
+function groundedQuote(
+  text: string,
+  proposed: string,
+  context: string,
+): string | null {
+  const exact = verifiedQuote(text, proposed);
+  if (exact) return exact;
+  const clauses = proposed
+    .split(/[，。；：！？,.;:!?\n—…]+/u)
+    .map((s) => s.trim())
+    .filter((s) => s.length >= 6)
+    .sort((a, b) => b.length - a.length);
+  for (const clause of clauses) {
+    const match = verifiedQuote(text, clause);
+    if (match) return match;
+  }
+
+  const query = proposed + " " + context;
+  let best: string | null = null,
+    bestScore = -1;
+  for (const line of text.split(/[\r\n]+/u)) {
+    let rest = line.trim();
+    while (rest.length >= 12) {
+      const window = rest.slice(0, 90);
+      // Combine short sentences on the same line. Break long ones at a clause when possible.
+      const stop = /[。！？!?；;.]([”’」』"]*)/u.exec(window.slice(11));
+      const softBreak = Math.max(
+        window.lastIndexOf("，"),
+        window.lastIndexOf(","),
+        window.lastIndexOf(" "),
+      );
+      const end = stop
+        ? 11 + stop.index + stop[0].length
+        : rest.length > 90 && softBreak >= 11
+          ? softBreak + 1
+          : window.length;
+      const sentence = rest.slice(0, end).trim();
+      rest = rest.slice(end).trimStart();
+      if (sentence.length < 12 || !/[\p{L}\p{N}]/u.test(sentence)) continue;
+      const score = affinity(sentence, query);
+      if (score > bestScore) {
+        best = sentence;
+        bestScore = score;
+      }
+    }
+  }
+  return best && text.includes(best) ? best : null;
+}
+
+function circumstances(row: Record<string, unknown>, a: Source, b: Source) {
+  const variables: Variable[] = [],
+    verdicts: Verdict[] = [];
+  for (const r of Array.isArray(row.v) ? row.v : []) {
+    if (!Array.isArray(r) || r.length < 3) continue;
+    const [label, opt0, opt1] = r.slice(0, 3).map(str);
+    if (label && opt0 && opt1) variables.push({ label, options: [opt0, opt1] });
+    if (variables.length === 2) break;
+  }
+  for (const r of Array.isArray(row.d) ? row.d : []) {
+    if (!Array.isArray(r) || r.length < 3 || typeof r[0] !== "string") continue;
+    const winner = /^(?:证据\s*|观点\s*)?([AB])$/.exec(
+      r[0].trim().toUpperCase(),
+    );
+    const reason = str(r[1]),
+      action = str(r[2]);
+    if (winner && reason && action)
+      verdicts.push({
+        winner: winner[1] === "A" ? a.id : b.id,
+        reason,
+        action,
+      });
+    if (verdicts.length === 4) break;
+  }
+  if (variables.length !== 2 || verdicts.length < 2) return null;
+  // In 00,01,10,11 order, flip one condition; prefer retaining the first one on ties.
+  const table = [0, 1, 2, 3].map(
+    (i) => verdicts[i] ?? verdicts[i ^ 1] ?? verdicts[i ^ 2],
+  );
+  return {
+    variables: variables as [Variable, Variable],
+    verdicts: table as [Verdict, Verdict, Verdict, Verdict],
+  };
+}
+
 const compact = (s: Source) => ({
   标题: s.title,
   证据: s.text.slice(0, 700),
@@ -219,74 +305,81 @@ export async function infer(
     '严格输出一个 JSON 对象 {"items":[{"p":候选整数序号,"title":"具体议题 (28字内)","why":"两篇如何互相校正 (65字内)","bias":"身份样本审计 (65字内)","q":["A正文中逐字连续引文12至45字","B正文中逐字连续引文12至45字"],' +
       shape +
       "}]}。每个字符串简明，不要 Markdown 或解释。结论必须能追溯至引文，禁止选择证据无关的配对。",
+    "q[0]必须直接复制自A的“证据”原文原句，q[1]必须直接复制自B的“证据”原文原句，严禁改写或互换顺序。",
+    sandbox ? 'v严格输出2项，d严格输出4项（第一列仅填"A"或"B"）。' : "",
     JSON.stringify(
       pairs.map((x, i) => ({ p: i, A: compact(x.a), B: compact(x.b) })),
     ),
   ]
     .filter(Boolean)
     .join("\n");
-  const result = (await api.model(prompt, budget, retries)) as {
-    items?: Record<string, unknown>[];
-  };
-  if (!Array.isArray(result.items)) throw new Error("直答结果缺少配对清单");
+  const parseItems = (parsed: unknown) =>
+    parseInsights(parsed, kind, pairs, quantity, question);
+  const result = await api.model(
+    prompt,
+    budget,
+    retries,
+    (parsed) => parseItems(parsed).length > 0,
+  );
+  return parseItems(result);
+}
+
+function parseInsights(
+  parsed: unknown,
+  kind: MineKind,
+  pairs: Pair[],
+  quantity: number,
+  question: string,
+): Insight[] {
+  if (
+    !parsed ||
+    typeof parsed !== "object" ||
+    !("items" in parsed) ||
+    !Array.isArray(parsed.items)
+  )
+    return [];
   const out: Insight[] = [],
     used = new Set<number>();
-  for (const row of result.items) {
-    const index = Number(row.p),
-      pair = pairs[index];
-    if (!pair || used.has(index)) continue;
-    const { a, b } = pair;
-    const str = (v: unknown) => (typeof v === "string" ? clean(v, 400) : "");
+  for (const row of parsed.items) {
+    if (!row || typeof row !== "object" || Array.isArray(row)) continue;
+    if (
+      typeof row.p !== "number" &&
+      !(typeof row.p === "string" && /^\d+$/.test(row.p))
+    )
+      continue;
+    const index = Number(row.p);
+    if (!Number.isInteger(index) || !pairs[index] || used.has(index)) continue;
+    const { a, b } = pairs[index];
     const q = Array.isArray(row.q) ? row.q : [];
-    const first = verifiedQuote(a.text, str(q[0])),
-      second = verifiedQuote(b.text, str(q[1]));
+    const qa = typeof q[0] === "string" ? q[0].trim() : "",
+      qb = typeof q[1] === "string" ? q[1].trim() : "";
+    if (!qa || !qb) continue;
+    const title = str(row.title),
+      explanation = str(row.why),
+      bias = str(row.bias);
+    if (!title || !explanation || !bias) continue;
+    const context = [title, explanation, question].join(" ");
+    const directA = verifiedQuote(a.text, qa),
+      directB = verifiedQuote(b.text, qb);
+    const swapped =
+      (!directA && verifiedQuote(a.text, qb)) ||
+      (!directB && verifiedQuote(b.text, qa));
+    const first = directA ?? groundedQuote(a.text, swapped ? qb : qa, context);
+    const second = directB ?? groundedQuote(b.text, swapped ? qa : qb, context);
     if (!first || !second) continue;
     const item: Insight = {
       id: kind + "-" + hash([a.id, b.id, question].join("|")).slice(0, 14),
       kind,
-      title: str(row.title),
+      title,
       sources: [a.id, b.id],
       quotes: [first, second],
-      explanation: str(row.why),
-      bias: str(row.bias),
+      explanation,
+      bias,
     };
-    if (!item.title || !item.explanation || !item.bias) continue;
-    if (sandbox) {
-      const v = row.v,
-        d = row.d;
-      if (
-        !Array.isArray(v) ||
-        v.length !== 2 ||
-        !Array.isArray(d) ||
-        d.length !== 4
-      )
-        continue;
-      if (
-        v.some(
-          (r) => !Array.isArray(r) || r.length !== 3 || r.some((t) => !str(t)),
-        )
-      )
-        continue;
-      if (
-        d.some(
-          (r) =>
-            !Array.isArray(r) ||
-            r.length !== 3 ||
-            !["A", "B"].includes(r[0]) ||
-            !str(r[1]) ||
-            !str(r[2]),
-        )
-      )
-        continue;
-      item.variables = v.map((r) => ({
-        label: str(r[0]),
-        options: [str(r[1]), str(r[2])],
-      })) as [Variable, Variable];
-      item.verdicts = d.map((r) => ({
-        winner: r[0] === "A" ? a.id : b.id,
-        reason: str(r[1]),
-        action: str(r[2]),
-      })) as [Verdict, Verdict, Verdict, Verdict];
+    if (kind === "conflict" || kind === "live") {
+      const table = circumstances(row, a, b);
+      if (!table) continue;
+      Object.assign(item, table);
     } else {
       item.rule = str(row.rule);
       if (!item.rule) continue;

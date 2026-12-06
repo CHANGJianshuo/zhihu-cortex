@@ -1,5 +1,13 @@
 import path from "node:path";
-import { Zhihu, hash, locked, readCache, scope, writeCache } from "./zhihu";
+import {
+  Zhihu,
+  hash,
+  locked,
+  readCache,
+  scope,
+  writeCache,
+  zhidaModel,
+} from "./zhihu";
 import { subtopics } from "./clusters";
 import {
   collect,
@@ -63,7 +71,7 @@ export async function build(
         ...new Set([
           ...api.paths,
           ...corpus.paths,
-          ...(insights.length ? ["zhida-fast-1p5"] : []),
+          ...(insights.length ? [zhidaModel] : []),
         ]),
       ],
     };
@@ -263,7 +271,9 @@ export async function probe(
       throw new Error("引用未能定位至已保存原文");
     if (!graph.insights.some((s) => s.id === insight.id))
       graph.insights.push(insight);
-    graph.provenance = [...new Set([...graph.provenance, ...api.paths])];
+    graph.provenance = [
+      ...new Set([...graph.provenance, ...api.paths, zhidaModel]),
+    ];
     await writeCache(file(uid, "graph"), graph);
     await writeCache(cacheFile, insight.id);
     progress("已校验逐字引文，回路已保存");
