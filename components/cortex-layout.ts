@@ -1,4 +1,6 @@
+import { domains, domainOf } from '../lib/domains'
 import type { Graph, Insight } from '../lib/types'
+import { placeOnGyrus } from './anatomy/model'
 import { surface, clamp, type Vec } from './cortex-geometry'
 
 export type TargetKind = 'node' | 'cluster' | 'insight'
@@ -9,16 +11,22 @@ export interface Site {
   p: Vec
   label: string
   side: number
+  domain?: string
+  color?: string
   year?: number
+  phase?: number
   personal?: boolean
   level?: 1 | 2
   cluster?: Site
   insight?: Insight
 }
 export interface Fiber {
+  domain?: string
+  color?: string
   from: Site
   to: Site
   controls: [Vec, Vec, Vec, Vec]
+  stem?: [Vec, Vec, Vec, Vec]
   arc?: Vec[]
   insight?: Insight
 }
@@ -35,24 +43,69 @@ function sourceSeed(id: string) {
 const scale = (p: Vec, n: number): Vec => [p[0] * n, p[1] * n, p[2] * n]
 const interpolate = (a: Vec, b: Vec, t: number): Vec =>
   a.map((v, j) => v + (b[j] - v) * t) as Vec
-function bundle(from: Site, to: Site, insight?: Insight): Fiber {
-  const a = from.p,
-    b = to.p,
-    crossing = a[0] * b[0] < 0
-  const innerA = scale(interpolate(a, b, 0.18), 0.7),
-    innerB = scale(interpolate(a, b, 0.82), 0.74)
-  if (crossing && insight?.kind === 'bridge') {
+function linkControls(
+  a: Vec,
+  target: Vec,
+  tangent?: Vec,
+  stem?: Fiber['controls'],
+  bridge = false,
+): Fiber['controls'] {
+  const b = stem?.[0] ?? target
+  const innerA = scale(interpolate(a, b, 0.18), tangent ? 0.98 : 0.7),
+    innerB = scale(interpolate(a, b, 0.82), tangent ? 0.93 : 0.74)
+  if (tangent) {
+    const dx = b[0] - a[0],
+      dy = b[1] - a[1],
+      dz = b[2] - a[2]
+    const direction =
+      dx * tangent[0] + dy * tangent[1] + dz * tangent[2] >= 0 ? 1 : -1
+    const reach = direction * Math.min(0.11, Math.hypot(dx, dy, dz) * 0.38)
+    for (let j = 0; j < 3; j++) innerA[j] += reach * tangent[j]
+  }
+  if (stem) {
+    const approach = Math.min(
+      0.65,
+      Math.hypot(a[0] - b[0], a[1] - b[1], a[2] - b[2]) * 2.8,
+    )
+    for (let j = 0; j < 3; j++)
+      innerB[j] = b[j] + (b[j] - stem[1][j]) * approach
+  }
+  if (bridge && a[0] * b[0] < 0) {
     // The callosal tract bends medially and arches over the longitudinal fissure.
     innerA[0] = a[0] * 0.36
     innerB[0] = b[0] * 0.36
     innerA[1] = 0.84
     innerB[1] = 0.84
   }
-  const controls: [Vec, Vec, Vec, Vec] = [a, innerA, innerB, b]
+  return [a, innerA, innerB, b]
+}
+function bundle(
+  from: Site,
+  to: Site,
+  insight?: Insight,
+  tangent?: Vec,
+  stem?: Fiber['controls'],
+): Fiber {
+  const controls = linkControls(
+    from.p,
+    to.p,
+    tangent,
+    stem,
+    insight?.kind === 'bridge',
+  )
   const arc = insight
     ? Array.from({ length: 25 }, (_, i) => curvePoint(controls, i / 24))
     : undefined
-  return { from, to, controls, arc, insight }
+  return {
+    from,
+    to,
+    controls,
+    stem,
+    arc,
+    insight,
+    domain: from.domain,
+    color: from.color,
+  }
 }
 export function curvePoint(p: Fiber['controls'], t: number): Vec {
   const s = 1 - t
@@ -85,9 +138,7 @@ export function makeLayout(graph: Graph | null) {
       .sort((a, b) => a[0].cluster.localeCompare(b[0].cluster, 'zh-CN'))
     const regions = new Map<string, Site>()
     const regionNames = [
-      ...new Set(
-        sorted.map((g) => g[0].region).filter((name): name is string => !!name),
-      ),
+      ...new Set(sorted.map((g) => g[0].region ?? g[0].cluster)),
     ]
     regionNames.forEach((name, j) => {
       const u = -0.76 + (1.52 * (j + 0.5)) / regionNames.length,
@@ -95,8 +146,10 @@ export function makeLayout(graph: Graph | null) {
       const region: Site = {
         id: name,
         kind: 'cluster',
-        p: surface(u, v, side, 0.45),
-        label: name,
+        p: surface(domainOf(name)?.u ?? u, domainOf(name)?.v ?? v, side, 0.66),
+        label: domainOf(name)?.name ?? name,
+        domain: name,
+        color: domainOf(name)?.color,
         side,
         level: 1,
       }
@@ -104,26 +157,63 @@ export function makeLayout(graph: Graph | null) {
       register(region)
     })
     sorted.forEach((group, g) => {
-      const u =
-        sorted.length > 1 ? -0.76 + (1.52 * (g + 0.5)) / sorted.length : 0
-      const v = 0.16 + 0.63 * unit(g * 0.618 + 0.33)
+      const region = group[0].region ?? group[0].cluster
+      const domain = domainOf(region)
+      const u = domain
+        ? domain.u + 0.34 * (unit(g * 0.618 + 0.24) - 0.5)
+        : sorted.length > 1
+          ? -0.76 + (1.52 * (g + 0.5)) / sorted.length
+          : 0
+      const v = domain
+        ? domain.v + 0.24 * (unit(g * 0.414 + 0.13) - 0.5)
+        : 0.16 + 0.63 * unit(g * 0.618 + 0.33)
       const cluster: Site = {
         id: group[0].cluster,
         kind: 'cluster',
         p: surface(u, v, side, 0.69),
         label: group[0].cluster,
+        domain: region,
+        color: domain?.color,
         side,
         level: 2,
-        cluster: regions.get(group[0].region ?? ''),
+        cluster: regions.get(region),
       }
       register(cluster)
       if (cluster.cluster) fibers.push(bundle(cluster.cluster, cluster))
-      const spread = Math.min(
-        1.75,
-        0.23 + 2.6 * Math.sqrt(group.length / (graph?.sources.length || 1)),
+      const spread = domain
+        ? 0.31
+        : Math.min(
+            1.75,
+            0.23 + 2.6 * Math.sqrt(group.length / (graph?.sources.length || 1)),
+          )
+      const branches = group.length < 12 ? 0 : group.length < 55 ? 3 : 4
+      const stems: Fiber['controls'][] = Array.from(
+        { length: branches },
+        (_, i) => {
+          const angle = (2 * Math.PI * (i + 0.5)) / branches
+          const join = surface(
+            u + spread * 0.46 * Math.cos(angle),
+            v + spread * 0.32 * Math.sin(angle),
+            side,
+            0.83,
+          )
+          return [
+            join,
+            interpolate(join, cluster.p, 0.35),
+            scale(interpolate(join, cluster.p, 0.77), 0.97),
+            cluster.p,
+          ]
+        },
       )
-      group.forEach((src) => {
-        const seed = sourceSeed(src.id)
+      // A stable order also gives each topic a reproducible sample of links in the overview.
+      const ordered = group
+        .map((src) => ({
+          src,
+          seed: sourceSeed(src.id),
+          order: sourceSeed('edge/' + src.id),
+        }))
+        .sort((a, b) => a.order - b.order || a.src.id.localeCompare(b.src.id))
+      ordered.forEach(({ src, seed }) => {
         const r = Math.sqrt(((seed & 0xffff) + 0.5) / 65536),
           theta = ((seed >>> 16) * 2 * Math.PI) / 65536
         // Reflect at the parametric boundaries to keep density smooth at a lobe's tip.
@@ -138,32 +228,40 @@ export function makeLayout(graph: Graph | null) {
             ? src.saved
             : (src.created ?? src.edited)
         const year = time ? new Date(time * 1000).getUTCFullYear() : undefined
+        const depth =
+          0.91 +
+          0.08 *
+            (year
+              ? clamp(
+                  (year - 2015) / Math.max(1, new Date().getFullYear() - 2015),
+                  0,
+                  1,
+                )
+              : unit(seed * 0.4142))
+        const { p, tangent } = placeOnGyrus(surface(pu, pv, side), side, depth)
         const node: Site = {
           id: src.id,
           kind: 'node',
           label: src.title,
-          p: surface(
-            pu,
-            pv,
-            side,
-            0.88 +
-              0.12 *
-                (year
-                  ? clamp(
-                      (year - 2015) /
-                        Math.max(1, new Date().getFullYear() - 2015),
-                      0,
-                      1,
-                    )
-                  : unit(seed * 0.4142)),
-          ),
+          domain: region,
+          color: domain?.color,
+          p,
           year,
           side,
           cluster,
+          phase: pu * 5 + pv * 4,
           personal: src.origin === 'personal',
         }
         register(node)
-        fibers.push(bundle(node, cluster))
+        fibers.push(
+          bundle(
+            node,
+            cluster,
+            undefined,
+            tangent,
+            stems[Math.floor((theta * branches) / (2 * Math.PI))],
+          ),
+        )
       })
     })
   }
@@ -191,6 +289,8 @@ export function makeLayout(graph: Graph | null) {
       kind: 'insight',
       p,
       label: insight.title,
+      domain: a.domain,
+      color: a.color,
       side: a.side,
       insight,
     }
@@ -212,3 +312,69 @@ export function focusAngles(p: Vec) {
     pitch: clamp(Math.asin(p[1] / length), -1.27, 1.27),
   }
 }
+
+// The signed-out preview uses the same gyral positions and local routing as the graph.
+function restingLayout() {
+  const nuclei: { p: Vec; color: string; radius: number }[] = []
+  const tracts: {
+    controls: Fiber['controls']
+    colors: [string, string]
+    callosal: boolean
+  }[] = []
+  const anchors = domains.map((domain, i) => {
+    const side = domain.side === 'left' ? -1 : 1
+    const { p: anchor, tangent } = placeOnGyrus(
+      surface(domain.u, domain.v, side),
+      side,
+      0.985,
+    )
+    const core = surface(domain.u, domain.v, side, 0.69)
+    const colors: [string, string] = [domain.color, domain.color]
+    tracts.push({
+      controls: linkControls(anchor, core, tangent),
+      colors,
+      callosal: false,
+    })
+    nuclei.push({ p: core, color: domain.color, radius: 2.15 })
+    for (let j = 0; j < 6; j++) {
+      const angle = 2 * Math.PI * unit((j + 1) * 0.618 + i * 0.414)
+      const radius = 0.16 + 0.16 * unit(0.29 + j * 0.381 + i * 0.17)
+      const tip = placeOnGyrus(
+        surface(
+          domain.u + radius * Math.cos(angle),
+          domain.v + radius * 0.7 * Math.sin(angle),
+          side,
+        ),
+        side,
+        0.96,
+      )
+      tracts.push({
+        controls: linkControls(tip.p, core, tip.tangent),
+        colors,
+        callosal: false,
+      })
+      nuclei.push({ p: tip.p, color: domain.color, radius: 1.55 })
+    }
+    return { domain, anchor, core }
+  })
+  const left = anchors
+    .filter((a) => a.domain.side === 'left')
+    .sort((a, b) => a.core[2] - b.core[2])
+  const right = anchors
+    .filter((a) => a.domain.side === 'right')
+    .sort((a, b) => a.core[2] - b.core[2])
+  left.forEach((a, i) => {
+    const b = right[Math.round((i * (right.length - 1)) / (left.length - 1))]
+    const innerA = scale(a.core, 0.5),
+      innerB = scale(b.core, 0.53)
+    innerA[1] += 0.23
+    innerB[1] += 0.19
+    tracts.push({
+      controls: [a.core, innerA, innerB, b.core],
+      colors: [a.domain.color, b.domain.color],
+      callosal: true,
+    })
+  })
+  return { nuclei, tracts, anchors }
+}
+export const resting = restingLayout()

@@ -1,8 +1,9 @@
 'use client'
 
 import { useEffect, useMemo, useRef } from 'react'
-import type { Graph } from '../lib/types'
-import { clamp, type Camera } from './cortex-geometry'
+import type { Graph, BrainHighlight } from '../lib/types'
+import { CorticalLayer } from './anatomy/layer'
+import { clamp, transform, type Camera } from './cortex-geometry'
 import {
   focusAngles,
   makeLayout,
@@ -13,9 +14,14 @@ import {
 } from './cortex-layout'
 import { CortexPainter } from './cortex-painter'
 
-export type BrainView = 'oblique' | 'dorsal' | 'lateral'
+export type BrainView = 'global' | 'left' | 'right' | 'top'
 export interface BrainProps {
   graph: Graph | null
+  citations?: { rank: number; id: string }[]
+  activeHighlight?: BrainHighlight | null
+  focusKey?: number
+  personalOnly?: boolean
+  domainFilter?: string | null
   lens: Lens
   view: BrainView
   resetKey?: number
@@ -28,25 +34,27 @@ export interface BrainProps {
   onCollide: (a: string, b: string) => void
 }
 const presets: Record<BrainView, Camera> = {
-  oblique: { yaw: 1.03, pitch: 0.56, zoom: 1.09 },
-  dorsal: { yaw: Math.PI, pitch: Math.PI / 2, zoom: 1 },
-  lateral: { yaw: Math.PI / 2, pitch: 0.025, zoom: 1.04 },
+  global: { yaw: 1.04, pitch: 0.55, zoom: 1.02 },
+  top: { yaw: Math.PI, pitch: Math.PI / 2, zoom: 1 },
+  left: { yaw: -Math.PI / 2, pitch: 0.08, zoom: 1.08 },
+  right: { yaw: Math.PI / 2, pitch: 0.08, zoom: 1.08 },
 }
 export default function Brain(props: BrainProps) {
   const element = useRef<HTMLCanvasElement>(null)
+  const anatomy = useRef<HTMLDivElement>(null)
   const layout = useMemo(() => makeLayout(props.graph), [props.graph])
   const state = useRef({ props, layout })
   state.current = { props, layout }
   useEffect(() => {
     const canvas = element.current
-    if (!canvas) return
+    if (!canvas || !anatomy.current) return
     const ctx = canvas.getContext('2d', {
-      alpha: false,
-      willReadFrequently: true,
+      alpha: true,
     })
     if (!ctx) return
+    const cortex = new CorticalLayer(anatomy.current)
     const painter = new CortexPainter(ctx)
-    const initial = presets[state.current.props.view] ?? presets.oblique
+    const initial = presets[state.current.props.view] ?? presets.global
     const camera = { ...initial },
       target = { ...initial }
     const media = window.matchMedia('(prefers-reduced-motion: reduce)')
@@ -66,8 +74,9 @@ export default function Brain(props: BrainProps) {
     } | null = null
     let hover: Site | null = null,
       shiftId: string | null = null,
-      interaction = 0,
-      freeDrift = state.current.props.view === 'oblique'
+      lastInteractionTime = 0,
+      hoverSpeed = 1
+    let cursor: { x: number; y: number; clusters: boolean } | null = null
     let energizedAt = -Infinity
     let old = state.current.props,
       oldLayout = state.current.layout
@@ -76,8 +85,10 @@ export default function Brain(props: BrainProps) {
       w = box.width
       h = box.height
       dpr = Math.min(window.devicePixelRatio || 1, 2.5)
-      canvas.width = Math.max(1, Math.round(w * dpr))
-      canvas.height = Math.max(1, Math.round(h * dpr))
+      const width = Math.max(1, Math.round(w * dpr))
+      const height = Math.max(1, Math.round(h * dpr))
+      if (canvas.width !== width) canvas.width = width
+      if (canvas.height !== height) canvas.height = height
     }
     const observer = new ResizeObserver(resize)
     observer.observe(canvas)
@@ -92,53 +103,90 @@ export default function Brain(props: BrainProps) {
       const dt = clamp((time - tick) / 1000, 0, 0.06)
       tick = time
       const { props: p, layout: network } = state.current
-      const firstGraph = !oldLayout.sites.length && network.sites.length > 0
-      if (oldLayout !== network) {
+      const sceneChanged =
+        oldLayout !== network || old.personalOnly !== p.personalOnly
+      if (sceneChanged) {
         hover = null
         shiftId = null
         oldLayout = network
       }
       if (old.view !== p.view || old.resetKey !== p.resetKey) {
-        const next = presets[p.view] ?? presets.oblique
+        const next = presets[p.view] ?? presets.global
         Object.assign(target, next, {
           yaw: shortestAngle(next.yaw, camera.yaw),
         })
-        freeDrift = p.view === 'oblique'
+        lastInteractionTime = time
         hover = null
-        interaction = time
       } else if (
-        !firstGraph &&
-        ((p.focusId && old.focusId !== p.focusId) ||
-          (p.selectedId && old.selectedId && old.selectedId !== p.selectedId))
+        old.personalOnly === p.personalOnly &&
+        old.domainFilter !== p.domainFilter &&
+        (p.domainFilter || !p.focusId || p.focusId === old.focusId)
+      ) {
+        const domain = network.sites.find(
+          (s) => s.level === 1 && s.domain === p.domainFilter,
+        )
+        const next = domain
+          ? { ...focusAngles(domain.p), zoom: 1.14 }
+          : presets[p.view]
+        Object.assign(target, next, {
+          yaw: shortestAngle(next.yaw, camera.yaw),
+        })
+        lastInteractionTime = time
+      } else if (
+        old.graph &&
+        old.personalOnly === p.personalOnly &&
+        ((p.focusId &&
+          (old.focusId !== p.focusId || old.focusKey !== p.focusKey)) ||
+          (p.selectedId && old.selectedId !== p.selectedId))
       ) {
         const site = network.byId.get(
-          (p.focusId !== old.focusId ? p.focusId : p.selectedId) ?? '',
+          (p.focusId &&
+          (p.focusId !== old.focusId || old.focusKey !== p.focusKey)
+            ? p.focusId
+            : p.selectedId) ?? '',
         )
         if (site) {
           const face = focusAngles(site.p)
           target.yaw = shortestAngle(face.yaw, camera.yaw)
           target.pitch = face.pitch
-          target.zoom = Math.max(target.zoom, 1.11)
-          freeDrift = false
-          interaction = time
+          target.zoom =
+            p.activeHighlight && !old.activeHighlight
+              ? 1.09
+              : Math.max(target.zoom, 1.11)
+          lastInteractionTime = time
         }
       }
       if (old.choice !== p.choice || old.winningId !== p.winningId)
         energizedAt = time
       old = p
-      if (
-        freeDrift &&
-        motion &&
-        !hover &&
-        !pointer &&
-        time - interaction > 4000
-      )
-        target.yaw += dt * 0.005
+      if (cursor && !pointer && !sceneChanged) {
+        hover = painter.pick(cursor.x, cursor.y, cursor.clusters) ?? null
+        canvas.style.cursor = hover ? 'pointer' : 'grab'
+      }
+      const idleFactor = lastInteractionTime
+        ? clamp((time - lastInteractionTime - 1800) / 1200, 0, 1)
+        : 1
+      hoverSpeed += ((hover ? 0.15 : 1) - hoverSpeed) * (1 - Math.exp(-9 * dt))
+      const orbit =
+        motion && !pointer && p.view === 'global' ? idleFactor * hoverSpeed : 0
+      target.yaw += dt * 0.095 * orbit
+      const bob = 0.045 * Math.sin(time * 0.00055) * orbit
       const ease = motion ? 1 - Math.exp(-(pointer ? 26 : 7.4) * dt) : 1
-      for (const key of ['yaw', 'pitch', 'zoom'] as const)
-        camera[key] += (target[key] - camera[key]) * ease
+      camera.yaw += (target.yaw - camera.yaw) * ease
+      camera.pitch += (target.pitch + bob - camera.pitch) * ease
+      camera.zoom += (target.zoom - camera.zoom) * ease
+      cortex.draw(
+        transform(camera, w, h),
+        w,
+        h,
+        dpr,
+        network.sites.length > 0,
+        p.domainFilter,
+        p.activeHighlight?.domains,
+      )
       painter.draw(w, h, dpr, camera, network, {
         ...p,
+        view: p.view,
         hover,
         shiftId,
         time,
@@ -154,8 +202,9 @@ export default function Brain(props: BrainProps) {
     const down = (e: PointerEvent) => {
       if (!e.isPrimary || e.button !== 0) return
       const [x, y] = coordinates(e)
+      lastInteractionTime = performance.now()
       pointer = { x, y, startX: x, startY: y, dragged: false }
-      interaction = performance.now()
+
       canvas.setPointerCapture(e.pointerId)
     }
     const move = (e: PointerEvent) => {
@@ -172,22 +221,27 @@ export default function Brain(props: BrainProps) {
             1.55,
           )
           hover = null
-          freeDrift = false
+          lastInteractionTime = performance.now()
           canvas.style.cursor = 'grabbing'
         }
         pointer.x = x
         pointer.y = y
       } else {
+        cursor = { x, y, clusters: e.shiftKey }
         hover = painter.pick(x, y, e.shiftKey) ?? null
         canvas.style.cursor = hover ? 'pointer' : 'grab'
       }
-      interaction = performance.now()
     }
     const up = (e: PointerEvent) => {
       if (!pointer || !e.isPrimary) return
       const [x, y] = coordinates(e),
         clicked = !pointer.dragged
       pointer = null
+      cursor =
+        e.pointerType === 'mouse' && x >= 0 && x <= w && y >= 0 && y <= h
+          ? { x, y, clusters: e.shiftKey }
+          : null
+      hover = null
       canvas.style.cursor = 'grab'
       if (canvas.hasPointerCapture(e.pointerId))
         canvas.releasePointerCapture(e.pointerId)
@@ -205,27 +259,29 @@ export default function Brain(props: BrainProps) {
         target.yaw = shortestAngle(angles.yaw, camera.yaw)
         target.pitch = angles.pitch
         target.zoom = Math.max(target.zoom, 1.11)
-        freeDrift = false
+        lastInteractionTime = performance.now()
         state.current.props.onSelect(site.id, site.kind)
       }
     }
     const cancel = () => {
+      cursor = null
       pointer = null
       hover = null
       canvas.style.cursor = 'grab'
     }
     const leave = () => {
+      cursor = null
       if (!pointer) hover = null
     }
     const wheel = (e: WheelEvent) => {
       e.preventDefault()
+      lastInteractionTime = performance.now()
       target.zoom = clamp(
         target.zoom *
           Math.exp(-e.deltaY * (e.deltaMode === 1 ? 0.035 : 0.0012)),
-        0.58,
-        2.05,
+        0.62,
+        3.8,
       )
-      interaction = performance.now()
     }
     const keydown = (e: KeyboardEvent) => {
       const actions: Record<string, () => void> = {
@@ -242,10 +298,10 @@ export default function Brain(props: BrainProps) {
           target.pitch = clamp(target.pitch - 0.12, -1.55, 1.55)
         },
         '+': () => {
-          target.zoom = clamp(target.zoom * 1.12, 0.58, 2.05)
+          target.zoom = clamp(target.zoom * 1.12, 0.62, 3.8)
         },
         '-': () => {
-          target.zoom = clamp(target.zoom / 1.12, 0.58, 2.05)
+          target.zoom = clamp(target.zoom / 1.12, 0.62, 3.8)
         },
         Escape: () => {
           shiftId = null
@@ -255,7 +311,7 @@ export default function Brain(props: BrainProps) {
       if (actions[e.key]) {
         actions[e.key]()
         e.preventDefault()
-        freeDrift = false
+        lastInteractionTime = performance.now()
       }
     }
     const preference = () => {
@@ -270,6 +326,7 @@ export default function Brain(props: BrainProps) {
     canvas.addEventListener('wheel', wheel, { passive: false })
     canvas.addEventListener('keydown', keydown)
     return () => {
+      cortex.dispose()
       cancelAnimationFrame(raf)
       observer.disconnect()
       visibility.disconnect()
@@ -284,19 +341,22 @@ export default function Brain(props: BrainProps) {
     }
   }, [])
   return (
-    <canvas
-      ref={element}
-      tabIndex={0}
-      role="img"
-      aria-label="可旋转的三维大脑。方向键旋转，加减键缩放，按住 Shift 依次点击两个核团可推演关联。"
-      style={{
-        display: 'block',
-        width: '100%',
-        height: '100%',
-        background: '#fff',
-        cursor: 'grab',
-        touchAction: 'none',
-      }}
-    />
+    <>
+      <div className="brain-anatomy" ref={anatomy} aria-hidden="true" />
+      <canvas
+        ref={element}
+        tabIndex={0}
+        role="img"
+        aria-label="可旋转的三维大脑。节点和纤维沿两侧脑回分布，彩色连线连接原帖、话题和领域。方向键旋转，加减键缩放，按住 Shift 依次点击两个话题可寻找共通规律。"
+        style={{
+          display: 'block',
+          width: '100%',
+          height: '100%',
+          position: 'relative',
+          cursor: 'grab',
+          touchAction: 'none',
+        }}
+      />
+    </>
   )
 }

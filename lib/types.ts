@@ -60,3 +60,10 @@ export interface Graph {
   provenance: string[]
   warnings: string[]
 }
+
+export interface BrainHighlight {
+  nodeIds: string[]
+  domains: string[]
+  clusters: string[]
+  focusedId?: string | null
+}

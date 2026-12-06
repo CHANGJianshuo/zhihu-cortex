@@ -8,14 +8,13 @@ import {
   useState,
   type FormEvent,
 } from 'react'
-import Brain from '../components/Brain'
+import Brain, { type BrainView } from '../components/Brain'
 import Drawer from '../components/Drawer'
 import { Icon, Mark } from '../components/Icon'
 import { InsightPanel, Intro, kinds, SourcePanel } from '../components/Panel'
 import type { Graph, Insight, Source } from '../lib/types'
 
 type Lens = 'all' | 'conflict' | 'detox' | 'bridge'
-type View = 'oblique' | 'dorsal' | 'lateral'
 type User = {
   uid: string
   name: string
@@ -36,10 +35,11 @@ const lenses: [Lens, string][] = [
   ['detox', '过期排毒'],
   ['bridge', '跨脑暗线'],
 ]
-const views: [View, string][] = [
-  ['oblique', '立体 3/4'],
-  ['dorsal', '俯视双脑'],
-  ['lateral', '侧视脑叶'],
+const views: [BrainView, string][] = [
+  ['global', '全局'],
+  ['left', '左脑'],
+  ['right', '右脑'],
+  ['top', '俯视'],
 ]
 const currentYear = new Date().getFullYear()
 async function api<T>(path: string, body?: unknown): Promise<T> {
@@ -123,7 +123,7 @@ export default function Page() {
   const [ready, setReady] = useState(false),
     [graph, setGraph] = useState<Graph | null>(null)
   const [lens, setLens] = useState<Lens>('all'),
-    [view, setView] = useState<View>('oblique'),
+    [view, setView] = useState<BrainView>('global'),
     [resetKey, reset] = useState(0)
   const [timeline, setTimeline] = useState(false),
     [year, setYear] = useState(currentYear)
@@ -667,7 +667,7 @@ export default function Page() {
                   aria-label="重置视角"
                   title="重置视角"
                   onClick={() => {
-                    setView('oblique')
+                    setView('global')
                     reset((n) => n + 1)
                   }}
                 >
@@ -1030,7 +1030,18 @@ export default function Page() {
                 )}
               </div>
               <div className="drawer-section">
-                <h3>图谱溯源</h3>
+                <h3>脑图的数据来源</h3>
+                <p>细纤维显示脑回的纹理，较粗的彩线连接原帖、话题和领域。点击话题可以展开它的来源连线。</p>
+                <p>
+                  脑图外形改编自 Anderson Winkler 的{' '}
+                  <a href="https://brainder.org/research/brain-for-blender/" target="_blank" rel="noreferrer">
+                    Brain for Blender
+                  </a>
+                  {' · '}
+                  <a href="https://creativecommons.org/licenses/by-sa/3.0/" target="_blank" rel="noreferrer">
+                    CC BY-SA 3.0
+                  </a>
+                </p>
                 {graph ? (
                   <>
                     <dl className="provenance">
