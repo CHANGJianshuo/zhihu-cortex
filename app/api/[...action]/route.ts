@@ -1,5 +1,6 @@
 import { NextRequest, NextResponse } from 'next/server'
 import path from 'node:path'
+import type { Graph } from '@/lib/types'
 import { cacheRoot, readCache, writeCache } from '@/lib/zhihu'
 import { ask } from '@/lib/copilot'
 import { randomBytes } from 'node:crypto'
@@ -51,7 +52,8 @@ async function oauthPayload(response: Response, stage: string, secrets: string[]
     throw providerError(stage, response.status, response.ok ? '知乎返回无效响应' : raw, secrets)
   }
   const data = parsed?.data ?? parsed
-  if (!response.ok || parsed?.error || data?.error || (parsed?.code && Number(parsed.code) !== 0)) {
+  const code = parsed?.code !== undefined ? Number(parsed.code) : 0
+  if (!response.ok || parsed?.error || data?.error || (code !== 0 && code !== 20000)) {
     const detail = data?.error_description ?? data?.error?.message ?? data?.message ??
       parsed?.error_description ?? parsed?.message ?? data?.error
     throw providerError(stage, response.status, detail, secrets)
@@ -92,14 +94,18 @@ async function callback(req: NextRequest) {
       signal: AbortSignal.timeout(25000),
     })
     const user = await oauthPayload(profile, '读取知乎身份失败', [...secrets, access_token])
-    if (typeof user?.uid !== 'string' || !/^\d+$/.test(user.uid) || typeof user.fullname !== 'string')
+    const uid = user?.uid == null
+      ? (typeof user?.hash_id === 'string' && user.hash_id.trim())
+      : (typeof user.uid === 'string' && /^\d+$/.test(user.uid) && user.uid)
+    if (!uid || uid === 'host')
       throw new Error('知乎返回的身份字段不完整')
     setSession(
       res,
       {
         user: {
-          uid: String(user.uid),
-          name: user.fullname,
+          uid,
+          name: (typeof user.fullname === 'string' && user.fullname.trim()) ||
+            (typeof user.name === 'string' && user.name.trim()) || '知乎用户',
           avatar: user.avatar_path,
           headline: user.headline,
           mode: 'oauth',
@@ -118,9 +124,33 @@ async function callback(req: NextRequest) {
   return res
 }
 
+async function landingPreview(req: NextRequest) {
+  const host = process.env.ZHIHU_ACCESS_SECRET ? await readGraph('host').catch(() => null) : null
+  if (!host?.sources.length) return json({ graph: null })
+  // This endpoint is public. Only send the fields used to draw the demo.
+  const graph: Graph = {
+    sources: host.sources.map(({ id, url, title, author, origin, side, region, cluster, votes, created, edited, saved }) => ({
+      id, url, title, author, origin, side, region, cluster, votes, created, edited, saved, text: '', headline: '',
+    })),
+    insights: host.insights.map(({ id, kind, title, sources }) => ({
+      id, kind, title, sources, quotes: ['', ''], bias: '', explanation: '',
+    })),
+    builtAt: host.builtAt, warnings: [], prompts: [], provenance: [],
+  }
+  const response = Response.json({ graph }, { headers: { Vary: 'Accept-Encoding', 'Cache-Control': 'public, max-age=60' } })
+  const gzip = req.headers.get('accept-encoding')?.split(',').some(entry => {
+    const [encoding, quality] = entry.trim().toLowerCase().split(/\s*;\s*q=/)
+    return encoding === 'gzip' && (quality === undefined || Number(quality) > 0)
+  })
+  if (!gzip || !response.body) return response
+  response.headers.set('Content-Encoding', 'gzip')
+  return new Response(response.body.pipeThrough(new CompressionStream('gzip')), { headers: response.headers })
+}
+
 export async function GET(req: NextRequest, { params }: Context) {
   const route = (await params).action.join('/')
   try {
+    if (route === 'preview') return await landingPreview(req)
     if (route === 'auth/zhihu/callback') return await callback(req)
     const s = session(req)
     if (route === 'session') {

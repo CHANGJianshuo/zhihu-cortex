@@ -148,6 +148,7 @@ export default function Page() {
     [configured, setConfigured] = useState(false)
   const [ready, setReady] = useState(false),
     [savedGraph, setGraph] = useState<Graph | null>(null)
+  const [previewGraph, setPreviewGraph] = useState<Graph | null>(null)
   const chat = useCollectionChat(user?.uid)
   const [botOpen, setBotOpen] = useState(false)
   const [promptRevision, refreshPrompts] = useState(0)
@@ -244,7 +245,8 @@ export default function Page() {
   const single =
     selection?.kind === 'node' ? visibleSources.get(selection.id) : null
   const region = selection?.kind === 'cluster' ? selection.id : null
-  const layout = useMemo(() => makeLayout(graph, basis), [graph, basis])
+  const brainGraph = user ? graph : previewGraph
+  const layout = useMemo(() => makeLayout(brainGraph, basis), [brainGraph, basis])
   const available = useMemo(() => [...visibleSources.values()], [visibleSources])
   const atlas = useMemo(() => atlasOverview(available, layout.byId), [available, layout])
   const node = region ? atlas.nodes.get(region) : undefined
@@ -351,6 +353,11 @@ export default function Page() {
     [loadGraph],
   )
 
+  function loadPreview(id: number) {
+    void api<{ graph: Graph | null }>('/api/preview').then(({ graph }) => {
+      if (epoch.current === id) setPreviewGraph(graph)
+    }).catch(() => { /* The local anatomical preview also works offline. */ })
+  }
   const restore = useCallback(
     async (id: number) => {
       const state = await api<{ user: User | null; oauthConfigured: boolean; savedAppId?: string; callbackUrl?: string }>(
@@ -367,7 +374,7 @@ export default function Page() {
         if (epoch.current !== id) return
         if (g) loadGraph(g)
         else await build(id)
-      }
+      } else loadPreview(id)
     },
     [build, loadGraph],
   )
@@ -443,6 +450,11 @@ export default function Page() {
       window.location.assign(url)
     })
   }
+  function startZhihuLogin() {
+    if (!ready || busy) return
+    if (configured) login()
+    else setDialog('oauth')
+  }
   function logout() {
     void run('logout', async () => {
       await api('/api/auth/logout', {})
@@ -455,6 +467,7 @@ export default function Page() {
       setLocated(null)
       setGraph(null)
       setUser(null)
+      loadPreview(epoch.current)
       select(null)
       focus(null)
       setDialog(null)
@@ -625,7 +638,8 @@ export default function Page() {
           <i className="v-rule" />
           <button
             className="account-button"
-            onClick={() => setDialog(user ? 'account' : 'oauth')}
+            onClick={user ? () => setDialog('account') : startZhihuLogin}
+            disabled={!user && (!ready || !!busy)}
           >
             {user?.avatar ? (
               <img src={user.avatar} alt="" className="avatar" />
@@ -680,10 +694,10 @@ export default function Page() {
               <TimelinePosition subscribe={cursor.subscribe} read={readYear}>
                 {year => <Brain
                   theme={theme}
-                  graph={graph}
+                  graph={brainGraph}
                   layout={layout}
-                  personalOnly={personalOnly}
-                  lens={markerRows.length ? 'all' : lens}
+                  personalOnly={!!user && personalOnly}
+                  lens={!user || markerRows.length ? 'all' : lens}
                   view={view}
                   resetKey={resetKey}
                   year={timeline ? year : null}
@@ -695,6 +709,7 @@ export default function Page() {
                   choice={choice}
                   focusId={highlight?.focusedId ?? (selectedId ? focusId : null)}
                   onSelect={(id, kind, level) => {
+                    if (!user) return // Brain already rotated the camera to the picked site.
                     const turn = markerRows.length && chat.turns.find(t => t.key === chat.turnKey)
                     if (turn && turn.result?.citations.some(c => c.id === id)) focusCitation(turn, id)
                     else onSelect(id, kind, true, level)
@@ -790,7 +805,7 @@ export default function Page() {
 
         <aside className="chamber">
           <div className="chamber-head">
-            <span><Icon name={stage === 'time' ? 'history' : 'layers'}/>{single ? '原帖详情' :
+            <span><Icon name={stage === 'time' ? 'history' : 'layers'}/>{!user ? '开始探索 MindScope' : single ? '原帖详情' :
               stage === 'time' ? '时间轴阶段回顾' : pane === 'year' ? '按年份回看' : lensNames[lens]}</span>
             {highlight && <button className="link-control" onClick={() => { chat.clear(); setLocated(null) }}>清除高亮</button>}
             {pane === 'insights' && active && (
@@ -836,7 +851,9 @@ export default function Page() {
             )}
             {!user ? (
               <Intro
-                oauth={() => setDialog('oauth')}
+                oauth={startZhihuLogin}
+                configured={configured}
+                onConfigure={() => setDialog('oauth')}
                 host={host}
                 busy={!ready || !!busy}
               />
@@ -970,7 +987,7 @@ export default function Page() {
         </div>
       </footer>
       <KanshanBot key={user?.uid ?? 'guest'} chat={chat} context={botContext} promptRevision={promptRevision} open={botOpen} onOpen={open => { setBotTarget(null); setBotOpen(open) }}
-        onAsk={askCollection} onFocus={focusCitation} onConnect={() => setDialog('oauth')}
+        onAsk={askCollection} onFocus={focusCitation} onConnect={startZhihuLogin}
         onPreview={q => {
           if (!graph || stage !== 'brain') return
           const { id, anchorIds, label } = questionContext(q)
@@ -1035,10 +1052,11 @@ export default function Page() {
                   <Icon name="rotate" />
                   增量同步 · 重新计算
                 </button>
-                <button onClick={() => setDialog('oauth')} disabled={!!busy}>
+                <button onClick={() => { setDialog(null); startZhihuLogin() }} disabled={!!busy}>
                   <Icon name="key" />
-                  切换账号
+                  使用知乎账号登录
                 </button>
+                {configured && <button className="link-control" onClick={() => setDialog('oauth')} disabled={!!busy}>配置应用凭证</button>}
                 <button onClick={logout} disabled={!!busy}>
                   <Icon name="logout" />
                   退出当前会话

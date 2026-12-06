@@ -547,11 +547,13 @@ function checkConnectome(layout, graph) {
     }
   }
   const preview = restingLayout()
-  assert.ok(
-    preview.preview &&
-      preview.sites.filter((s) => s.kind === 'node' && s.relay).length >= 370 &&
-      preview.sites.filter((s) => s.kind === 'node').length <= 390,
-  )
+  const synapses = preview.sites.filter(s => s.kind === 'node')
+  const solid = synapses.filter(s => s.personal).length / synapses.length
+  assert.ok(preview.preview && synapses.length >= 1500 && synapses.every(s => !s.relay))
+  assert.ok(solid > 0.2 && solid < 0.3)
+  assert.ok(preview.fibers.length >= 2800)
+  assert.equal(preview.sites.filter(s => s.insight).length, 18)
+  assert.ok(preview.fibers.some(f => f.insight && f.from.side !== f.to.side))
   assert.equal(new Set(preview.sites.map((s) => [s.locus ?? 'cortex', s.side].join('/'))).size, 5)
   assert.ok(
     preview.fibers.every((f) => preview.sites.includes(f.from) && preview.sites.includes(f.to)),
@@ -650,6 +652,7 @@ function checkPaintedEdges(layout) {
   draw(layout, { selectedId: edge.from.cluster.id })
   assert.ok(curves >= macro)
   draw(restingLayout())
+  assert.ok(painter.placedLabels.some(label => label.site?.level === 1))
   const nucleus = painter.scene.sites.find((m) => m.site.level === 1 && m.nz > 0)
   assert.ok(
     nucleus && curves > 0 && painter.pick(nucleus.p.x, nucleus.p.y) === undefined,
@@ -734,7 +737,7 @@ async function checkAtlasUI(graph, zoomGraph) {
     guideFor,
   } = require('../components/KanshanBot.tsx')
   const { default: Chat, readMemory, recentHistory } = require('../components/CopilotChat.tsx')
-  const { OverviewPanel, NodeDetailPanel, InsightPanel, SourcePanel } = require('../components/Panel.tsx')
+  const { Intro, OverviewPanel, NodeDetailPanel, InsightPanel, SourcePanel } = require('../components/Panel.tsx')
   const KanshanButton = require('../components/KanshanButton.tsx').default
   const Brain = require('../components/Brain.tsx').default
   const Page = require('../app/page.tsx').default
@@ -926,6 +929,72 @@ async function checkAtlasUI(graph, zoomGraph) {
     const seed = Array.from({ length: 8 }, (_, i) => ({ key: i + 1, question: '讨论' + i, result }))
     storage.setItem('zhicortex_kanshan_chat_reader', JSON.stringify(seed))
     const sent = [], signals = []
+    for (const configured of [true, false]) {
+      const official = 'https://openapi.zhihu.com/authorize?state=offline'
+      const redirects = []
+      let starts = 0, previews = 0
+      win.location.assign = url => redirects.push(url)
+      let user = null
+      global.fetch = async (url, options) => {
+        if (url === '/api/session') return Response.json({user, oauthConfigured:configured})
+        if (url === '/api/preview') {
+          previews++
+          if (!configured) throw Error('Offline preview')
+          return Response.json({graph})
+        }
+        if (url === '/api/graph') return Response.json({graph})
+        assert.equal(url, '/api/auth/zhihu/start')
+        assert.deepEqual(JSON.parse(options.body), {})
+        starts++
+        return Response.json({url:official})
+      }
+      const page = mount(Page)
+      await idle()
+      page.update()
+      assert.equal(previews, 1)
+      const landing = component(page.tree, TimelinePosition).props.children(null).props
+      assert.equal(landing.personalOnly, false)
+      assert.equal(landing.layout.preview, !configured)
+      if (configured) {
+        assert.deepEqual(landing.graph.sources, JSON.parse(JSON.stringify(graph.sources)))
+        landing.onSelect(graph.sources[0].id, 'node')
+        page.update()
+      }
+      const intro = component(page.tree, Intro)
+      assert.equal(html(intro).querySelector('h2').innerHTML, '唤醒沉睡收藏，<br>点亮个人知识脑图')
+      const setupButton = elements(Intro(intro.props)).find(el => el.type === 'button' && elementsText(el) === '配置应用凭证')
+      assert.equal(Boolean(setupButton), !configured)
+      assert.match(html(intro).textContent, /免登录 · 体验示例脑图/)
+      assert.match(html(intro).textContent, /核心功能一览/)
+      assert.match(elementsText(find(page.tree, el => el.props.className === 'chamber-head')), /开始探索 MindScope/)
+      const hasSetup = () => elements(page.tree).some(el => el.type?.name === 'OAuthForm')
+      for (const start of [intro.props.oauth, button(page.tree, '连接知乎').props.onClick]) {
+        start()
+        await idle()
+        page.update()
+        assert.equal(hasSetup(), !configured)
+      }
+      assert.equal(starts, configured ? 2 : 0)
+      if (!configured) {
+        setupButton.props.onClick()
+        page.update()
+        assert.ok(hasSetup())
+      }
+      page.unmount()
+      user = {uid:'host', name:'演示账号', mode:'host'}
+      const account = mount(Page)
+      await idle()
+      account.update()
+      button(account.tree, '演示账号').props.onClick()
+      account.update()
+      button(account.tree, '使用知乎账号登录').props.onClick()
+      await idle()
+      account.update()
+      assert.equal(elements(account.tree).some(el => el.type?.name === 'OAuthForm'), !configured)
+      assert.deepEqual(redirects, configured ? [official, official, official] : [])
+      assert.equal(previews, 1)
+      account.unmount()
+    }
     let finish,
       uid = 'reader'
     global.fetch = async (url, options) => {

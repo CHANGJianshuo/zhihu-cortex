@@ -160,6 +160,28 @@ function corticalRegion(source: Source) {
   return region
 }
 
+// The offline preview has no article content. Spread illustrative bridges
+// across distinct cortical domains so their stars do not all meet at the midline.
+function previewInsights(sites: Site[]): Insight[] {
+  const groups = new Map<string, Site[]>()
+  for (const site of sites) {
+    if (site.kind !== 'node' || site.locus || !site.domain) continue
+    const group = groups.get(site.domain)
+    if (group) group.push(site)
+    else groups.set(site.domain, [site])
+  }
+  const regions = [...groups.values()]
+  return Array.from({ length: 18 }, (_, i) => {
+    const a = regions[i % regions.length]
+    const b = regions[(i + 2 + Math.floor(i / regions.length) * 2) % regions.length]
+    return {
+      id: 'preview/insight/' + i, title: '', kind: a[0].side !== b[0].side ? 'bridge' : 'conflict',
+      sources: [a[sourceSeed('a/' + i) % a.length].id, b[sourceSeed('b/' + i) % b.length].id],
+      quotes: ['', ''], bias: '', explanation: '',
+    }
+  })
+}
+
 function buildLayout(
   graph: Graph | null,
   basis: ReturnType<typeof timelineBasis>,
@@ -281,10 +303,10 @@ function buildLayout(
       const budget = graph
         ? floor
         : chart.locus === 'brainstem'
-          ? 20
+          ? 60
           : chart.locus
-            ? 30
-            : Math.round(150 / names.length)
+            ? 60
+            : Math.round(720 / names.length)
       return Array.from({ length: topics }, (_, k) => ({
         name:
           (graph ? 'scaffold/' : 'preview/') + part + '/' + domain + '/' + k,
@@ -382,7 +404,7 @@ function buildLayout(
         const ordered = [...posts].sort(
           (a, b) => score(b) - score(a) || a.id.localeCompare(b.id),
         )
-        const coreCount = Math.round(count * 0.32)
+        const coreCount = Math.round(count * (graph ? 0.32 : 0.10))
         for (let j = 0; j < count; j++) {
           // Interleave sparse real answers with padding through both depth strata.
           const index = Math.floor((j * ordered.length) / count)
@@ -407,8 +429,8 @@ function buildLayout(
             kind: 'node',
             domain,
             cluster: topic,
-            personal: src?.origin === 'personal',
-            relay: !src,
+            personal: graph ? src?.origin === 'personal' : sourceSeed(id) % 4 === 0,
+            relay: !!graph && !src,
             votes: src?.votes,
             at: src ? timestamp(src) : undefined,
           })
@@ -429,7 +451,7 @@ function buildLayout(
           false,
         )
       : fibers
-  for (const insight of graph?.insights ?? []) {
+  for (const insight of graph?.insights ?? previewInsights(sites)) {
     const a = byId.get(insight.sources[0]),
       b = byId.get(insight.sources[1])
     if (

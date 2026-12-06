@@ -103,22 +103,26 @@ function Evidence({
 
 export function Intro({
   oauth,
+  configured,
+  onConfigure,
   host,
   busy,
 }: {
   oauth: () => void
+  configured: boolean
+  onConfigure?: () => void
   host: () => void
   busy: boolean
 }) {
   return (
     <div className="intro">
       <h2>
-        两篇高赞回答相左，
+        唤醒沉睡收藏，
         <br />
-        哪一条更适合你？
+        点亮个人知识脑图
       </h2>
       <p className="intro-lede">
-        MindScope 将你的知乎收藏映射为三维知识脑图，直观对照观点分歧、识别过时结论、发现跨界关联。
+        连接知乎账号后，MindScope 会将你收藏的回答构筑为立体神经元脑图，串联主题脉络、对照多元视角，并由刘看山陪你随时回顾与提问。
       </p>
       <div className="connect-actions">
         <button className="btn blue" onClick={oauth} disabled={busy}>
@@ -128,27 +132,28 @@ export function Intro({
         </button>
         <button className="btn" onClick={host} disabled={busy}>
           <Icon name="link" />
-          {busy ? '正在连接…' : '体验默认绑定账号'}
+          {busy ? '正在连接…' : '免登录 · 体验示例脑图'}
         </button>
       </div>
+      {!configured && onConfigure && <button className="link-control" onClick={onConfigure} disabled={busy}>配置应用凭证</button>}
       <div className="steps">
-        <h3>三步读懂脑图</h3>
+        <h3>核心功能一览</h3>
         {(
           [
             [
               'library',
-              '分区总览',
-              '不同颜色对应不同脑区。放大可依次查看子主题和回答标题。',
+              '三维知识脑图',
+              '不同颜色对应不同脑区，滚轮放大即可从宏观脑区深入子主题与单篇原帖。',
             ],
             [
               'sliders',
-              '按处境对照',
-              '面对相反建议，对照双方的前提，查看哪条结论更适用。',
+              '分歧前提与时间轴',
+              '梳理同题不同建议的适用前提，并沿时间轴回看多年的关注变迁。',
             ],
             [
               'book',
-              '核对时效与原文',
-              '对照答主背景、原文摘录与近 90 天讨论，核实判断依据。',
+              '问问看山助手',
+              '随时向 2D 刘看山提问，结合个人收藏与知乎讨论给出带原帖出处的解答。',
             ],
           ] as const
         ).map(([icon, title, detail]) => (

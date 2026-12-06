@@ -726,9 +726,11 @@ svg {
 .module-kicker.bridge .small-dash {
   background: var(--blue);
 }
+.intro { container-type: inline-size; }
 .intro h2 {
+  white-space: nowrap;
   font-family: var(--display-font);
-  font-size: clamp(30px, 2.5vw, 40px);
+  font-size: min(clamp(30px, 2.5vw, 40px), 12cqi);
   font-weight: 500;
   line-height: 1.4;
   letter-spacing: -0.025em;
@@ -1562,11 +1564,8 @@ svg {
     overflow: visible;
     scroll-margin-top: 96px;
   }
-  .intro h2 br {
-    display: none;
-  }
   .intro h2 {
-    font-size: 29px;
+    font-size: min(29px, 12cqi);
   }
   .connect-actions {
     grid-template-columns: 1fr 1fr;

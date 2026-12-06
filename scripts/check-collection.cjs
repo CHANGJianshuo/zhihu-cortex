@@ -65,7 +65,13 @@ async function check(tmp) {
   assert.match(error, /redirect_uri mismatch/)
   assert.ok(!error.includes(creds.appKey))
   const uid = '9223372036854775807'
-  for (const nested of [false, true]) {
+  const hashId = '0e4f7a0b594b21e2'
+  for (const [status, profile, expectedId, expectedName] of [
+    [undefined, '{"uid":'+uid+',"fullname":"验收用户"}', uid, '验收用户'],
+    [0, '{"uid":'+uid+',"fullname":"  验收用户  ","name":"备用名"}', uid, '验收用户'],
+    ['20000', JSON.stringify({hash_id:hashId, fullname:'  ', name:'  昵称  '}), hashId, '昵称'],
+    [20000, '{"uid":'+uid+'}', uid, '知乎用户'],
+  ]) {
     cookie = grant
     global.fetch = async (uri, init) => {
       let payload
@@ -77,19 +83,49 @@ async function check(tmp) {
       } else {
         assert.equal(uri,'https://openapi.zhihu.com/user')
         assert.equal(init.headers.Authorization,'Bearer test-token')
-        payload = '{"uid":'+uid+',"fullname":"验收用户"}'
+        payload = profile
       }
-      return new Response(nested ? '{"data":'+payload+'}' : payload)
+      return new Response(status === undefined ? payload : '{"code":'+JSON.stringify(status)+',"data":'+payload+'}')
     }
-    const res = await callback(nested ? 'code=fixture-code' : 'authorization_code=fixture-code&state='+url.searchParams.get('state'))
+    const res = await callback(status === 0 ? 'code=fixture-code' : status === undefined ? 'authorization_code=fixture-code&state='+url.searchParams.get('state') : 'authorization_code=fixture-code')
     assert.equal(res.headers.get('location'),origin+'/')
     cookie = res.headers.getSetCookie().find(h=>h.startsWith('zhicortex_session=')).split(';')[0]
-    assert.equal((await (await request('session')).json()).user.uid,uid)
+    const session = (await (await request('session')).json()).user
+    assert.equal(session.uid,expectedId)
+    assert.equal(session.name,expectedName)
   }
+  const loggedIn = cookie
+  cookie = grant
+  for (const [token, profile] of [
+    [{code:404, data:{access_token:'invalid'}}, {uid}],
+    [{code:20000, data:{access_token:'valid'}}, {code:404, data:{uid}}],
+    [{code:20000, data:{access_token:'valid'}}, {code:20000, data:{hash_id:'   ', name:'缺少身份'}}],
+  ]) {
+    global.fetch = async uri => Response.json(uri.endsWith('/access_token') ? token : profile)
+    const rejected = await callback('authorization_code=fixture-code')
+    assert.match(rejected.headers.get('location'), /authError/)
+    assert.ok(!rejected.headers.getSetCookie().some(h => h.startsWith('zhicortex_session=')))
+  }
+  cookie = loggedIn
   console.log('PASS OAuth paste, origin, credentials, cookies, state, token errors and exact UID')
 
   const { atlasFixture, checkAtlasUI } = require('./check-atlas-ui.cjs')
   const { graph, sources, insight, batch } = atlasFixture()
+  // The anonymous projection reads the demonstration account only.
+  cookie = ''
+  process.env.ZHIHU_ACCESS_SECRET = 'offline-demo-only'
+  assert.deepEqual(await (await request('preview')).json(), { graph:null })
+  await writeCache(path.join(scope('host'), 'graph.json'), graph)
+  const response = await request('preview', undefined, {'accept-encoding':'gzip'})
+  assert.equal(response.headers.get('content-encoding'), 'gzip')
+  const {graph: preview} = JSON.parse(require('node:zlib').gunzipSync(Buffer.from(await response.arrayBuffer())))
+  assert.deepEqual(preview.sources.map(s => s.id), sources.map(s => s.id))
+  assert.ok(preview.sources.every(s => s.text === '' && !s.headline))
+  assert.deepEqual(preview.insights.map(i => [i.id, i.kind, i.title, i.sources]), graph.insights.map(i => [i.id, i.kind, i.title, i.sources]))
+  assert.ok(!JSON.stringify(preview).includes(insight.quotes[0]))
+  assert.deepEqual(await (await request('preview', undefined, {'accept-encoding':'gzip;q=0'})).json(), {graph:preview})
+  assert.equal((await request('graph')).status, 401)
+  cookie = loggedIn
   const graphFile = path.join(scope(uid),'graph.json')
   await writeCache(graphFile,graph)
   const original=await fs.readFile(graphFile,'utf8')

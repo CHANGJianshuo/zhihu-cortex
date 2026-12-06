@@ -896,6 +896,7 @@ export class CortexPainter {
     for (const m of scene.sites) {
       const { site, p } = m
       if (
+        !m.title ||
         !m.eligible ||
         m.temporal <= 0.01 ||
         p.x < 0 ||
