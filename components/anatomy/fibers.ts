@@ -209,6 +209,13 @@ export class FiberDrawing {
         ctx.strokeStyle = ctx.fillStyle = ink.color
         ctx.globalAlpha = style.alpha * ink.opacity
         ctx.stroke(paths[level][region])
+        if (level >= 3) {
+          // Batch the penumbra of nearby stellar points by pigment and depth.
+          ctx.globalAlpha *= 0.16
+          ctx.lineWidth = 2.4 * weight
+          ctx.stroke(dots[level][region])
+          ctx.lineWidth = style.width * weight
+        }
         ctx.globalAlpha = Math.min(0.9, style.alpha * 1.24) * ink.opacity
         ctx.fill(dots[level][region])
       }

@@ -3,7 +3,7 @@ export const domains = [
   {
     region: '模型与学习',
     name: 'AI 与大模型',
-    color: '#2563EB',
+    color: '#74ACFF',
     side: 'left',
     u: 0.54,
     v: 0.32,
@@ -11,7 +11,7 @@ export const domains = [
   {
     region: '工程与计算',
     name: '软件与工程',
-    color: '#0E7490',
+    color: '#59DCF3',
     side: 'left',
     u: 0.35,
     v: 0.72,
@@ -19,7 +19,7 @@ export const domains = [
   {
     region: '研究与方法',
     name: '科研与学术',
-    color: '#4F46E5',
+    color: '#AC9DFF',
     side: 'left',
     u: -0.43,
     v: 0.27,
@@ -27,7 +27,7 @@ export const domains = [
   {
     region: '自然与实验',
     name: '自然科学与医学',
-    color: '#1F7A63',
+    color: '#78E2BF',
     side: 'left',
     u: -0.51,
     v: 0.7,
@@ -35,7 +35,7 @@ export const domains = [
   {
     region: '市场与资本',
     name: '金融与投资',
-    color: '#B46924',
+    color: '#FFCC83',
     side: 'right',
     u: 0.64,
     v: 0.55,
@@ -43,7 +43,7 @@ export const domains = [
   {
     region: '劳动与组织',
     name: '职场与求职',
-    color: '#C2593F',
+    color: '#FFA894',
     side: 'right',
     u: 0.12,
     v: 0.24,
@@ -51,7 +51,7 @@ export const domains = [
   {
     region: '教育与流动',
     name: '教育与成长',
-    color: '#6D5CAE',
+    color: '#BCABFF',
     side: 'right',
     u: -0.54,
     v: 0.28,
@@ -59,7 +59,7 @@ export const domains = [
   {
     region: '历史与制度',
     name: '历史、法律与社会',
-    color: '#9E4B6C',
+    color: '#EBA7D9',
     side: 'right',
     u: -0.57,
     v: 0.72,
@@ -67,7 +67,7 @@ export const domains = [
   {
     region: '心理与选择',
     name: '心理、关系与生活',
-    color: '#C44D5E',
+    color: '#FF94B6',
     side: 'right',
     u: 0.08,
     v: 0.76,
@@ -80,7 +80,7 @@ export function domainOf(region?: string) {
 /** Use a quieter version of the domain color on the cortical fibers. */
 export function shellTint(color: string) {
   const pigment = parseInt(color.slice(1), 16)
-  const slate = 0x526a80
+  const slate = 0x748fb5
   return (
     '#' +
     [16, 8, 0]

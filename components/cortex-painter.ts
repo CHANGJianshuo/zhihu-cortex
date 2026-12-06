@@ -35,7 +35,7 @@ interface VisibleState {
   boost?: number
 }
 const BLUE = domains[0].color,
-  CORAL = '#C83E4D'
+  CORAL = '#FF92AC'
 const linkStyles = {
   source: { width: 1.04, alpha: 0.56 },
   branch: { width: 1.42, alpha: 0.71 },
@@ -65,6 +65,43 @@ function circle(
 ) {
   ctx.moveTo(x + r, y)
   ctx.arc(x, y, r, 0, TAU)
+}
+
+// Paint a diffuse skirt and then the crisp core along exactly the same graph edge.
+function strokeLight(ctx: CanvasRenderingContext2D) {
+  const alpha = ctx.globalAlpha,
+    width = ctx.lineWidth
+  ctx.globalAlpha = alpha * 0.12
+  ctx.lineWidth = width + 3
+  ctx.stroke()
+  ctx.globalAlpha = alpha
+  ctx.lineWidth = width
+  ctx.stroke()
+}
+
+function starSprite(color: string) {
+  const sprite = document.createElement('canvas')
+  sprite.width = sprite.height = 64
+  const ctx = sprite.getContext('2d')!
+  const glow = ctx.createRadialGradient(32, 32, 0, 32, 32, 32)
+  glow.addColorStop(0, '#f7fcff')
+  glow.addColorStop(0.09, color)
+  glow.addColorStop(0.24, color + '9c')
+  glow.addColorStop(0.52, color + '2a')
+  glow.addColorStop(1, color + '00')
+  ctx.fillStyle = glow
+  ctx.fillRect(0, 0, 64, 64)
+  ctx.translate(32, 32)
+  ctx.rotate(0.18)
+  ctx.fillStyle = '#e5f3ffdb'
+  ctx.beginPath()
+  ctx.moveTo(0, -17)
+  ctx.quadraticCurveTo(1, -1, 12, 0)
+  ctx.quadraticCurveTo(1, 1, 0, 17)
+  ctx.quadraticCurveTo(-1, 1, -12, 0)
+  ctx.quadraticCurveTo(-1, -1, 0, -17)
+  ctx.fill()
+  return sprite
 }
 
 function gradient(
@@ -149,7 +186,7 @@ function prepareScene(layout: Layout, state: VisibleState) {
         ? BLUE
         : site.insight
           ? CORAL
-          : (site.color ?? BLUE)
+          : (site.color ?? '#AAC8E3')
     const chars = Array.from(site.label)
     const limit =
       selected || site === state.hover ? 28 : site.kind === 'node' ? 16 : 18
@@ -206,7 +243,7 @@ function prepareScene(layout: Layout, state: VisibleState) {
       ? winner || fiber.insight.adopted || fiber.insight.kind === 'bridge'
         ? BLUE
         : CORAL
-      : (fiber.color ?? '#64748B')
+      : (fiber.color ?? '#8DAAC6')
     const visible =
       (from.lit || to.lit) &&
       (from.inDomain || to.inDomain) &&
@@ -308,6 +345,7 @@ type Mark = Scene['sites'][number]
 type Box = { x: number; y: number; right: number; bottom: number }
 
 export class CortexPainter {
+  private stars = new Map<string, HTMLCanvasElement>()
   private scene?: Scene
   private layout?: Layout
   private sceneKey = ''
@@ -318,6 +356,15 @@ export class CortexPainter {
   private placedLabels: Box[] = []
   private textWidths = new Map<string, number>()
   constructor(private ctx: CanvasRenderingContext2D) {}
+
+  private star(x: number, y: number, size: number, color: string) {
+    let sprite = this.stars.get(color)
+    if (!sprite) {
+      sprite = starSprite(color)
+      this.stars.set(color, sprite)
+    }
+    this.ctx.drawImage(sprite, x - size / 2, y - size / 2, size, size)
+  }
 
   pick(x: number, y: number, clusterOnly = false) {
     if (!clusterOnly) {
@@ -428,11 +475,8 @@ export class CortexPainter {
       for (const { domain, anchor } of resting.anchors) {
         const p = T.project(anchor)
         if (state.view === 'top' || p.z > 0.05) {
-          ctx.beginPath()
-          circle(ctx, p.x, p.y, 2.7)
-          ctx.fillStyle = domain.color
-          ctx.globalAlpha = 0.9
-          ctx.fill()
+          ctx.globalAlpha = 0.96
+          this.star(p.x, p.y, 31 * p.scale, domain.color)
           this.label(
             domain.region,
             domain.name,
@@ -463,15 +507,12 @@ export class CortexPainter {
       ctx.beginPath()
       ctx.moveTo(a.x, a.y)
       ctx.bezierCurveTo(b.x, b.y, c.x, c.y, d.x, d.y)
-      ctx.stroke()
+      strokeLight(ctx)
     }
     for (const nucleus of resting.nuclei) {
       const p = T.project(nucleus.p)
       ctx.globalAlpha = p.z < -0.12 ? 0.43 : 0.85
-      ctx.fillStyle = nucleus.color
-      ctx.beginPath()
-      circle(ctx, p.x, p.y, nucleus.radius)
-      ctx.fill()
+      this.star(p.x, p.y, nucleus.radius * 9 * p.scale, nucleus.color)
     }
   }
 
@@ -490,7 +531,7 @@ export class CortexPainter {
       ctx.beginPath()
       ctx.moveTo(a.x, a.y)
       ctx.bezierCurveTo(b.x, b.y, c.x, c.y, stem.end.x, stem.end.y)
-      ctx.stroke()
+      strokeLight(ctx)
     }
     for (const group of scene.bundles.values()) {
       const { style, visible, color } = group[0]
@@ -511,7 +552,7 @@ export class CortexPainter {
           const end = f.stem?.a ?? f.to.p
           ctx.bezierCurveTo(b.x, b.y, c.x, c.y, end.x, end.y)
         }
-        ctx.stroke()
+        strokeLight(ctx)
       }
     }
     for (const f of scene.insightFibers) {
@@ -536,7 +577,7 @@ export class CortexPainter {
         ctx.lineTo(p.x, p.y)
       }
       ctx.lineTo(d.x, d.y)
-      ctx.stroke()
+      strokeLight(ctx)
     }
   }
 
@@ -568,15 +609,15 @@ export class CortexPainter {
             1,
             (front || state.view === 'top' ? 0.88 : 0.25) * opacity,
           )
-          ctx.strokeStyle = '#FFFFFF'
-          ctx.lineWidth = 1.2
-          ctx.fillStyle = color
+          ctx.strokeStyle = color
+          ctx.lineWidth = 1.05
+          ctx.fillStyle = '#EEF7FF'
           ctx.fill()
           ctx.stroke()
         } else {
           if (reveal < 1) {
             ctx.fillStyle = color
-            ctx.globalAlpha = (front ? 0.29 : 0.095) * opacity * (1 - reveal)
+            ctx.globalAlpha = (front ? 0.6 : 0.19) * opacity * (1 - reveal)
             ctx.fill()
           }
           if (reveal > 0) {
@@ -584,7 +625,7 @@ export class CortexPainter {
               1,
               (front ? 0.79 : 0.35) * opacity * reveal,
             )
-            ctx.fillStyle = '#FFFFFF'
+            ctx.fillStyle = '#0B111E'
             ctx.fill()
             ctx.lineWidth = 0.85
             ctx.strokeStyle = color
@@ -611,19 +652,20 @@ export class CortexPainter {
           site.insight && state.motion
             ? 0.7 * Math.sin(state.time * 0.0017) + (state.boost ?? 0)
             : 0
-        ctx.beginPath()
-        circle(ctx, p.x, p.y, radius + 2.4 + wave)
-        ctx.fillStyle = color
-        ctx.globalAlpha = opacity * 0.14
-        ctx.fill()
+        ctx.globalAlpha = opacity
+        this.star(p.x, p.y, radius * (m.accent ? 10 : 7.8) + wave, color)
       }
       const community = site.kind === 'node' && !site.personal
       ctx.globalAlpha = opacity
       ctx.beginPath()
       circle(ctx, p.x, p.y, radius)
-      ctx.fillStyle = community ? '#FFFFFF' : color
+      ctx.fillStyle = community
+        ? '#0B111E'
+        : site.kind === 'cluster'
+          ? '#E8F6FF'
+          : color
       ctx.fill()
-      ctx.strokeStyle = community ? color : '#FFFFFF'
+      ctx.strokeStyle = color
       ctx.lineWidth = site.kind === 'node' ? 1.2 : 0.9
       ctx.stroke()
       if (site.kind === 'insight') {
@@ -828,7 +870,7 @@ export class CortexPainter {
       ctx.globalAlpha = 1
       ctx.beginPath()
       circle(ctx, x, y, 8.8)
-      ctx.fillStyle = '#1D4ED8'
+      ctx.fillStyle = '#204878'
       ctx.fill()
       ctx.strokeStyle = '#FFFFFF'
       ctx.lineWidth = 1.8
@@ -1023,15 +1065,15 @@ export class CortexPainter {
       ctx.lineJoin = 'round'
       ctx.lineWidth = 3.2
       ctx.globalAlpha = alpha
-      ctx.strokeStyle = 'rgba(255, 255, 255, 0.94)'
+      ctx.strokeStyle = 'rgba(3, 5, 9, 0.96)'
       ctx.strokeText(text, x, y)
       ctx.fillStyle = overview
-        ? '#1E293B'
+        ? '#E1EDFF'
         : size >= 12.5
-          ? '#0F172A'
+          ? '#F3F8FF'
           : size === 11.2
-            ? 'rgb(30, 41, 59)'
-            : 'rgb(51, 65, 85)'
+            ? '#D4E1F3'
+            : '#B4C7DE'
       ctx.fillText(text, x, y)
       return true
     }
