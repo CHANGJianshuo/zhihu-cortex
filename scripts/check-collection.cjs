@@ -132,7 +132,7 @@ async function check(tmp) {
     assert.equal(site.cluster.id,reordered.cluster.id)
     assert.ok(batchLayout.fibers.some(e=>e.kind==='dendrite' && e.to===site && (e.from===site.cluster || e.from.cluster===site.cluster)))
   }
-  assert.equal(batchLayout.sites.filter(s=>s.kind==='node').length,batch.length)
+  assert.equal(batchLayout.sites.filter(s=>s.kind==='node' && !s.relay).length,batch.length)
   assert.ok(batchLayout.fibers.every(e=>batchLayout.byId.get(e.from.id)===e.from && batchLayout.byId.get(e.to.id)===e.to && e.controls[0]===e.from.p && e.controls[3]===e.to.p))
   assert.deepEqual(batch.map(s => batchLayout.byId.get(s.id).year), [2015,2021,2025,2013,2021,undefined])
   const leap = {...batch[0], created:Date.UTC(2020, 6, 2)/1000}
@@ -223,6 +223,12 @@ async function check(tmp) {
   }, {history})
   assert.deepEqual(captured.history, history.slice(-6))
   assert.equal(captured.evidence.length, 8)
+  assert.deepEqual(captured.topDomains, [{name:sources[0].region, count:sources.filter(s => s.origin === 'personal').length}])
+  for (const item of captured.evidence) {
+    const source = sources.find(s => s.title === item.title)
+    assert.equal(item.region, source.region)
+    assert.equal(item.cluster, source.cluster)
+  }
   assert.deepEqual(new Set(captured.evidence.map(e => e.origin)), new Set(['我的收藏', '知乎全站回答']))
   assert.equal(searches, 0)
   assert.equal(local.answer, short + '[1]')
@@ -270,6 +276,11 @@ async function check(tmp) {
   assert.equal(await fs.readFile(graphFile,'utf8'),original)
   // Each graph is separate from the read-only fixture used by the API route.
   const { ask } = require('../lib/copilot.ts')
+  const stopped = new AbortController()
+  stopped.abort()
+  const beforeCancel = searches
+  await assert.rejects(ask(uid, undefined, '已停止的问题', '', [], [], '', stopped.signal), {name:'AbortError'})
+  assert.equal(searches, beforeCancel)
   reply = {answer: short}
   const stale = sources.map(s => ({...s, created: Date.UTC(2015, 0, 1) / 1000}))
   for (const [name, rows] of [['few', sources.slice(0, 4)], ['stale', stale],

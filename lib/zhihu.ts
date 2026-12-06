@@ -1,3 +1,4 @@
+import { setTimeout as wait } from "node:timers/promises";
 import { spawn } from "node:child_process";
 import { createHash, randomUUID } from "node:crypto";
 import { mkdir, readFile, rename, writeFile } from "node:fs/promises";
@@ -13,8 +14,8 @@ export function scope(uid: string) {
   if (!secret) throw new Error("服务器缺少知乎开放平台凭证");
   return path.join(cacheRoot, hash("host\0" + secret));
 }
-export const delay = (milliseconds: number) =>
-  new Promise((resolve) => setTimeout(resolve, milliseconds));
+export const delay = (milliseconds: number, signal?: AbortSignal) =>
+  wait(milliseconds, undefined, { signal });
 
 export async function readCache<T>(file: string): Promise<T | null> {
   try {
@@ -90,7 +91,12 @@ export class Zhihu {
   constructor(
     readonly uid: string,
     readonly token?: string,
+    readonly signal?: AbortSignal,
   ) {}
+  private deadline(ms: number) {
+    const timeout = AbortSignal.timeout(ms);
+    return this.signal ? AbortSignal.any([this.signal, timeout]) : timeout;
+  }
   private headers() {
     const secret = process.env.ZHIHU_ACCESS_SECRET;
     if (!secret) throw new Error("服务器缺少知乎开放平台凭证");
@@ -124,12 +130,12 @@ export class Zhihu {
     for (let i = 0; ; i++) {
       const res = await fetch(url, {
         headers: this.headers(),
-        signal: AbortSignal.timeout(30000),
+        signal: this.deadline(30000),
         cache: "no-store",
         ...(body ? { method: "POST", body: JSON.stringify(body) } : {}),
       });
       if ((res.status === 429 || res.status >= 500) && i < 2) {
-        await delay(1100 * 2 ** i);
+        await delay(1100 * 2 ** i, this.signal);
         continue;
       }
       if (!res.ok) throw new Error(endpoint + " HTTP " + res.status);
@@ -144,7 +150,7 @@ export class Zhihu {
           /second limit/i.test(String(out.Message))) &&
         i < 4
       ) {
-        await delay(1150 * (i + 1));
+        await delay(1150 * (i + 1), this.signal);
         continue;
       }
       if (Number(out.Code) !== 0)
@@ -211,6 +217,7 @@ export class Zhihu {
     const old = await readCache(file);
     if (old !== null && (!validate || validate(old))) return old;
     return locked("model", async () => {
+      this.signal?.throwIfAborted();
       const raced = await readCache(file);
       if (raced !== null && (!validate || validate(raced))) return raced;
       const ledgerFile = path.join(cacheRoot, "model-usage.json");
@@ -226,7 +233,7 @@ export class Zhihu {
         const used = ledger?.date === today ? ledger.count : 0;
         if (budget.left <= 0 || used >= 100)
           throw new Error("本次推演或今日直答配额已用尽");
-        await delay(Math.max(0, (ledger?.last ?? 0) + 22000 - Date.now()));
+        await delay(Math.max(0, (ledger?.last ?? 0) + 22000 - Date.now()), this.signal);
         await writeCache(ledgerFile, {
           date: today,
           count: used + 1,
@@ -238,7 +245,7 @@ export class Zhihu {
           method: "POST",
           headers: this.headers(),
           cache: "no-store",
-          signal: AbortSignal.timeout(120000),
+          signal: this.deadline(120000),
           body: JSON.stringify({
             model: zhidaModel,
             messages: [{ role: "user", content: prompt }],
@@ -256,7 +263,7 @@ export class Zhihu {
         const canRetry =
           retries && budget.left > 0 && used + 1 < 100 && attempt < 2;
         if ((resp.status === 429 || resp.status >= 500) && canRetry) {
-          await delay(resp.status === 429 ? 61000 : 3250 * 2 ** attempt);
+          await delay(resp.status === 429 ? 61000 : 3250 * 2 ** attempt, this.signal);
           continue;
         }
         if (!resp.ok) throw new Error("直答 HTTP " + resp.status);

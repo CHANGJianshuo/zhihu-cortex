@@ -2021,7 +2021,7 @@ svg {
 [data-theme='dark'] .kanshan-standing {
   filter: drop-shadow(0 8px 22px rgba(0, 0, 0, 0.62));
 }
-.kanshan-badge span {
+.kanshan-name {
   position: absolute;
   bottom: 0;
   left: 50%;
@@ -2188,11 +2188,10 @@ svg {
   cursor: pointer;
   color: var(--link);
 }
-.bot-citations div {
+.cite-heading {
   display: flex;
   align-items: center;
   gap: 6px;
-  padding-top: 5px;
 }
 .bot-citations button {
   min-width: 0;
@@ -2211,16 +2210,47 @@ svg {
   white-space: nowrap;
   color: var(--muted);
 }
-.bot-prompts {
-  display: flex;
-  flex-direction: column;
-  align-items: flex-start;
-  gap: 5px;
-  border-top: 1px solid var(--line);
-  padding: 8px 12px;
+.bot-prompt-panel {
+  flex: 0 1 auto;
   max-height: 46%;
   overflow: auto;
+  overscroll-behavior: contain;
+  border-top: 1px solid var(--line);
+  padding: 7px 12px;
   font-size: 12px;
+}
+.prompt-controls, .reply-actions {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+}
+.prompt-controls button, .reply-actions button {
+  flex: none;
+  color: var(--muted);
+  font-size: 11px;
+  padding: 3px 0;
+}
+.prompt-controls button:hover, .reply-actions button:hover { color: var(--link); }
+.prompt-controls .bot-context { flex: 0 1 auto; margin-right: auto; }
+.bot-prompts {
+  display: grid;
+  justify-items: start;
+  gap: 4px;
+  margin-top: 5px;
+}
+.reply-actions { flex-wrap: wrap; margin-top: 6px; }
+.cite-item { margin: 7px 0; }
+.cite-stance { margin-left: 4px; padding: 1px 3px; border-radius: 3px; background: var(--active); color: var(--link); }
+.cite-quote {
+  display: -webkit-box;
+  -webkit-line-clamp: 2;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
+  overflow-wrap: anywhere;
+  margin: 3px 0;
+  border-inline-start: 2px solid var(--blue-border);
+  padding-inline-start: 6px;
+  color: var(--muted);
 }
 .bot-context {
   display: block;
@@ -2276,6 +2306,94 @@ svg {
   border-radius: 6px;
   padding: 5px 12px;
 }
+.bot-head-avatar {
+  position: relative;
+  display: inline-flex;
+  flex: none;
+  border-radius: 50%;
+  background: var(--card);
+  box-shadow: inset 0 0 0 1px var(--line);
+}
+.bot-head-avatar img { border-radius: inherit; }
+.bot-head-avatar::after {
+  content: '';
+  position: absolute;
+  bottom: 0;
+  right: 0;
+  width: 8px;
+  height: 8px;
+  border-radius: 50%;
+  border: 2px solid var(--card);
+  background: var(--faint);
+}
+.bot-head-avatar[data-ready='true']::after { background: #2b9e77; }
+.bot-head-avatar[data-pending='true']::after { background: var(--blue); }
+.kanshan-motion { display: block; transform-origin: 50% 80%; }
+.kanshan-standing { display: block; }
+.kanshan-thinking {
+  position: absolute;
+  top: -5px;
+  right: -2px;
+  border-radius: 10px;
+  padding: 0 5px;
+  background: var(--card);
+  border: 1px solid var(--blue-border);
+  color: var(--link);
+  font: 700 14px/16px var(--mono);
+}
+.bot-reading { color: var(--muted); }
+.typing-dots { display: inline-flex; align-items: center; gap: 2px; margin-right: 5px; }
+.typing-dots i { width: 3px; height: 3px; background: var(--link); border-radius: 50%; }
+.chat-compose > .chat-stop { color: var(--link); background: var(--active); }
+
+@media (prefers-reduced-motion: no-preference) {
+  .kanshan-motion {
+    animation: kanshan-float-idle 3.6s ease-in-out infinite;
+    transition: transform 130ms ease-out;
+  }
+  .kanshan-name, .kanshan-action img, .bot-mini { transition: transform 160ms ease-out; }
+  .kanshan-badge:hover .kanshan-motion { animation: none; transform: translateY(-5px) scale(1.05); }
+  .kanshan-badge:hover .kanshan-name { transform: translate(-50%, -1px) scale(1.04); }
+  .kanshan-badge[data-thinking='true'] .kanshan-motion { animation: kanshan-think 1.8s ease-in-out infinite; }
+  .kanshan-badge[data-dragging='true'] .kanshan-motion {
+    animation: none;
+    transform: translateY(-8px) rotate(var(--kanshan-tilt)) scale(1.08);
+    transform-origin: 50% 25%;
+  }
+  .kanshan-badge[data-dragging='true'] img { filter: drop-shadow(0 16px 26px rgba(15, 23, 42, 0.28)); }
+  [data-theme='dark'] .kanshan-badge[data-dragging='true'] img { filter: drop-shadow(0 16px 26px rgba(0, 0, 0, 0.68)); }
+  .kanshan-badge[data-landed='true'] .kanshan-motion { animation: kanshan-land 340ms ease-out; }
+  .bot-window, .bot-tip { animation: kanshan-enter 200ms cubic-bezier(.2,.8,.3,1.15); }
+  .bot-window[data-dragging='true'] { transform: scale(1.008); box-shadow: 0 15px 38px rgba(16, 31, 56, 0.24); }
+  .bot-head-avatar[data-ready='true']::after, .kanshan-thinking { animation: kanshan-breathe 2.4s ease-in-out infinite; }
+  .bot-head-avatar[data-pending='true']::before {
+    content: '';
+    position: absolute;
+    inset: -2px;
+    border: 1px solid var(--blue-border);
+    border-top-color: var(--blue);
+    border-radius: 50%;
+    animation: kanshan-orbit 1.6s linear infinite;
+  }
+  .bot-head-avatar:hover img, .bot-head-avatar[data-fresh='true'] img { animation: kanshan-nod 420ms ease-out; }
+  .bot-head-avatar[data-pending='true'] img, .bot-mini[data-pending='true'] { animation: kanshan-think 1.5s ease-in-out infinite; }
+  .bot-reply[data-complete='true'] { animation: reply-appear 180ms ease-out; }
+  .bot-reply:hover .bot-mini:not([data-pending='true']) { transform: translateY(-2px) rotate(-5deg); }
+  .kanshan-action:is(:hover,:focus-visible) img { transform: translateY(-1px) rotate(-9deg) scale(1.12); }
+  .typing-dots i { animation: kanshan-wave 1s ease-in-out infinite; }
+  .typing-dots i:nth-child(2) { animation-delay: 120ms; }
+  .typing-dots i:nth-child(3) { animation-delay: 240ms; }
+}
+@keyframes kanshan-float-idle { 50% { transform: translateY(-3.5px); filter: drop-shadow(0 2px 3px rgba(15,23,42,.10)); } }
+@keyframes kanshan-land { 0% { transform: scale(1.08,.90); } 48% { transform: translateY(-2px) scale(.96,1.04); } 100% { transform: none; } }
+@keyframes kanshan-think { 0%,100% { transform: rotate(-7deg); } 50% { transform: translateY(-2px) rotate(7deg); } }
+@keyframes kanshan-nod { 32% { transform: translateY(-2px) rotate(-8deg) scale(1.06); } 68% { transform: rotate(4deg); } }
+@keyframes kanshan-breathe { 50% { opacity: .65; } }
+@keyframes kanshan-orbit { to { transform: rotate(360deg); } }
+@keyframes kanshan-wave { 45% { transform: translateY(-3px); } }
+@keyframes kanshan-enter { from { opacity: 0; transform: translateY(8px) scale(.97); } to { opacity: 1; transform: none; } }
+@keyframes reply-appear { from { opacity: 0; transform: translateY(3px); } to { opacity: 1; transform: none; } }
+
 @media (max-width: 800px) {
   .stage,
   .atlas-overview h3 {

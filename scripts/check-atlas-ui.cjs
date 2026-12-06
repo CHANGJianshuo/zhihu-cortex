@@ -216,7 +216,7 @@ function checkBrainPalettes(graph) {
     labels.length = 0
     painter.draw(900, 560, 1, camera, layout, { theme, view: 'top', lens: 'all', motion: false, time: 100 })
     assert.ok(fills.has(dark ? '#0B111E' : '#FFFFFF'))
-    for (const site of layout.sites.filter(s=>s.kind==='node')) {
+    for (const site of layout.sites.filter(s=>s.kind==='node' && !s.relay)) {
       const color=domainColor(site.domain,dark)
       assert.ok(site.personal ? fills.has(color) : outlines.has(color), theme+' answer marker in '+site.domain)
     }
@@ -229,12 +229,123 @@ function checkBrainPalettes(graph) {
   }
 }
 
+// Record emitted canvas paths, including their ink and endpoints. Ambient
+// dust and every bright answer are drawn on the same canvas and hit map.
+function checkSparseScaffold() {
+  const { CortexPainter } = require('../components/cortex-painter.ts')
+  const { makeLayout } = require('../components/cortex-layout.ts')
+  const { domains } = require('../lib/domains.ts')
+  const { atlasOverview } = require('../components/Panel.tsx')
+  const { graph } = atlasFixture()
+  for (const sources of [graph.sources, graph.sources.slice(0, 5).map(s => ({ ...s, origin: 'community' })), []]) {
+    const layout = makeLayout({ ...graph, sources, insights: [] }, 'content')
+    const nodes = layout.sites.filter(s => s.kind === 'node')
+    const answers = nodes.filter(s => !s.relay)
+    assert.equal(layout.byId.size, layout.sites.length, 'unique physical vertices')
+    assert.deepEqual(new Set(answers.map(s => s.id)), new Set(sources.map(s => s.id)))
+    assert.ok(layout.hasRelays && nodes.some(s => s.relay))
+    for (const d of domains) {
+      const region = nodes.filter(s => s.domain === d.region)
+      if (d.locus === 'cerebellum') {
+        for (const side of [-1, 1]) {
+          assert.equal(region.filter(s => s.side === side).length, 34)
+          if (sources.length) assert.ok(region.some(s => !s.relay && s.side === side))
+        }
+      } else assert.equal(region.length, d.locus === 'brainstem' ? 36 : 52)
+    }
+    const atlas = atlasOverview(sources, layout.byId)
+    assert.equal(atlas.regions.reduce((n, r) => n + r.posts.length, 0), sources.length)
+    const saved = sources.filter(s => s.origin === 'personal').length
+    assert.equal(atlas.regions.reduce((n, r) => n + r.saved, 0), saved)
+    const personalSites = new Set(answers.filter(s => s.personal).flatMap(s => [s, s.cluster, s.cluster.cluster]))
+    assert.ok(layout.personalFibers.every(f => personalSites.has(f.from) && personalSites.has(f.to)))
+
+    const mist = '#A2B7D0'
+    let activeCurves, dust, skeleton, path, strokes, fills
+    const context = new Proxy({
+      beginPath() { path = [] },
+      bezierCurveTo() { path.push('curve') },
+      arc(x, y, radius) { path.push(radius) },
+      stroke() {
+        const curves = path.filter(v => v === 'curve').length
+        if (this.strokeStyle === mist) {
+          assert.ok(this.globalAlpha > 0 && this.globalAlpha <= 0.115 && !activeCurves)
+          skeleton += curves
+        } else activeCurves += curves
+        strokes.push([this.strokeStyle, this.lineWidth])
+      },
+      fill() {
+        if (this.fillStyle === mist) {
+          assert.ok(this.globalAlpha > 0 && this.globalAlpha <= 0.15)
+          assert.ok(path.every(r => r === 0.72))
+          dust += path.length
+        }
+        fills.push([this.fillStyle, path[0], this.globalAlpha])
+      },
+      measureText: text => ({ width: text.length * 7 }),
+    }, { get: (obj, key) => obj[key] ?? (() => {}) })
+    const painter = new CortexPainter(context)
+    function draw(extra = {}, zoom = 1.02) {
+      activeCurves = dust = skeleton = 0
+      strokes = []; fills = []; path = []
+      painter.draw(900, 560, 1, {yaw:1.2, pitch:-0.12, zoom}, layout,
+        { theme:'dark', lens:'all', time:0, motion:true, ...extra })
+    }
+    draw({ personalOnly:true })
+    assert.equal(skeleton, layout.fibers.length)
+    assert.equal(dust, nodes.length - saved)
+    assert.equal(activeCurves, 2 * layout.personalFibers.length)
+    assert.equal(painter.scene.sites.filter(m => m.visible && m.site.kind === 'node').length, saved)
+    assert.ok(painter.scene.hubs.every(m => m.memberCount > 0 && personalSites.has(m.site)))
+    for (const m of painter.scene.sites.filter(m => !m.visible)) {
+      const pick = painter.pick(m.p.x, m.p.y)
+      assert.ok(!pick || personalSites.has(pick))
+    }
+    const beforeFirstPost = 2000.5
+    draw({ year:beforeFirstPost, temporalCutoff:beforeFirstPost })
+    assert.equal(skeleton, layout.fibers.length)
+    assert.equal(dust, nodes.length)
+    assert.equal(activeCurves, 0)
+    assert.ok(!painter.placedLabels.some(b => b.site))
+    for (const mode of [{lens:'bridge'}, {domainFilter:'工程与计算'}]) {
+      draw(mode)
+      assert.equal(skeleton, layout.fibers.length)
+      assert.equal(dust, nodes.length)
+      assert.equal(activeCurves, 0)
+    }
+    draw()
+    assert.equal(dust, nodes.length - sources.length)
+    assert.ok(skeleton > 0)
+    assert.equal(activeCurves, 2 * layout.activeFibers.length)
+    const personal = answers.find(s => s.personal)
+    const community = answers.find(s => !s.personal)
+    for (const site of [personal, community].filter(Boolean)) {
+      draw()
+      const dark = painter.scene.bySite.get(site).radius
+      assert.equal(dark, site.personal ? 0.98 : 0.78)
+      const color = painter.scene.bySite.get(site).color
+      if (site.personal) {
+        assert.ok(fills.some(([ink, r, a]) => ink === color && r === dark * 3.1 && a <= 0.19))
+        assert.ok(fills.some(([ink, r]) => ink !== color && r === dark))
+      } else assert.ok(strokes.some(([ink, width]) => ink === color && width === 0.65))
+      draw({ theme:'light' })
+      assert.ok(painter.scene.bySite.get(site).radius > dark)
+      draw({}, 1.55)
+      const middle = painter.scene.bySite.get(site).radius
+      draw({}, 1.9)
+      assert.ok(dark < middle && middle < painter.scene.bySite.get(site).radius)
+      if (!site.personal) assert.ok(strokes.some(([ink, width]) => ink === color && Math.abs(width - 0.95) < 1e-8))
+    }
+  }
+  console.log('PASS ambient and active canvas paths, pinpoint sizing and picking across 13-source, zero-bookmark and empty accounts')
+}
+
 function checkTemporalPlayback(graph, advance) {
   const { CortexPainter, siteTemporal } = require('../components/cortex-painter.ts')
   const { makeLayout } = require('../components/cortex-layout.ts')
   const Brain = require('../components/Brain.tsx').default
   const layout = makeLayout(graph, 'content')
-  const site = layout.fibers.find(f=>f.kind==='dendrite' && f.from.level===2 && f.to.at!=null).to
+  const site = layout.activeFibers.find(f=>f.kind==='dendrite' && f.from.level===2 && f.to.at!=null).to
   const at = site.at
   assert.equal(siteTemporal(site, at - 0.36), 0)
   assert.ok(Math.abs(siteTemporal(site, at - 0.175) - 0.5) < 1e-9)
@@ -319,9 +430,10 @@ function checkConnectome(layout, graph) {
   const { restingLayout, curvePoint } = require('../components/cortex-layout.ts')
   const { domainOf } = require('../lib/domains.ts')
   const locations = new Set(layout.sites)
-  const answers = layout.sites.filter((s) => s.kind === 'node')
+  const nodes = layout.sites.filter((s) => s.kind === 'node')
+  const answers = nodes.filter((s) => !s.relay)
   assert.deepEqual(new Set(answers.map((s) => s.id)), new Set(graph.sources.map((s) => s.id)))
-  assert.ok(layout.sites.every((s) => !s.relay))
+  assert.ok(layout.sites.filter(s => s.relay).every(s => !s.personal && s.label === ''))
   const inner = answers.filter((s) => s.depth < 0.88).length
   assert.ok(inner >= answers.length * 0.2 && answers.length - inner >= answers.length * 0.5)
   let min = Infinity
@@ -338,7 +450,7 @@ function checkConnectome(layout, graph) {
     if (hub.locus) continue
     const d = domainOf(hub.domain)
     assert.deepEqual(hub.p, surface(d.u, d.v, hub.side, 0.52))
-    const rows = answers.filter((s) => s.cluster.cluster === hub)
+    const rows = nodes.filter((s) => s.cluster.cluster === hub)
     assert.ok(
       rows.reduce((n, s) => n + (s.u - d.u) ** 2 + (s.v - d.v) ** 2, 0) <
         rows.reduce((n, s) => n + (s.u + d.u) ** 2 + (s.v - (1 - d.v)) ** 2, 0),
@@ -349,7 +461,7 @@ function checkConnectome(layout, graph) {
     assert.ok(hub.depth >= 0.66 && hub.depth <= 0.78)
   for (const personal of [false, true]) {
     const fibers = personal ? layout.personalFibers : layout.fibers
-    const rows = answers.filter((s) => !personal || s.personal)
+    const rows = nodes.filter((s) => !personal || (s.personal && !s.relay))
     const real = new Set(rows.flatMap((s) => [s, s.cluster, s.cluster.cluster]))
     const neighbors = new Map([...real].map((s) => [s, new Set()]))
     const parent = new Map(),
@@ -463,9 +575,9 @@ function checkPaintedEdges(layout) {
   const { restingLayout } = require('../components/cortex-layout.ts')
   const camera = { yaw: 1.2, pitch: -0.12, zoom: 1.02 }
   const view = transform(camera, 900, 560)
-  const edge = layout.fibers.find(
+  const edge = layout.activeFibers.find(
     ({ from, to, kind }) =>
-      kind === 'gyral' &&
+      kind === 'gyral' && layout.fibers.some(f => f.from === from && f.to === to) &&
       [from, to].every((s) => s.kind === 'node' && s.at != null && view.view(s.normal)[2] > 0.1),
   )
   assert.ok(edge, 'front-facing dated gyral ribbon')
@@ -528,7 +640,7 @@ function checkPaintedEdges(layout) {
   assert.ok(Math.abs(Math.max(...alpha) / full - 0.5) < 0.07, 'half-visible cubic neural tract')
   draw(layout, { temporalCutoff: endpoint - 0.36 })
   assert.ok(
-    alpha.length <= 1 && alpha.every((opacity) => opacity <= 0.055),
+    alpha.length === 1 && alpha[0] > 0 && alpha[0] <= 0.125,
     'only the quiet silhouette remains',
   )
   camera.zoom = 1.38
@@ -580,18 +692,18 @@ function checkSemanticZoom(graph) {
       if ([1.02, 1.38, 2.05].includes(zoom)) shots.push(view + ' ' + zoom + ' = ' + [majors, topics, answers].join('/'))
     }
     draw(1.02)
-    const back=painter.scene.sites.find(m=>m.site.kind==='node' && m.nz < -0.2 && m.p.z < -0.12)
+    const back=painter.scene.sites.find(m=>m.visible && m.site.kind==='node' && m.nz < -0.2 && m.p.z < -0.12)
     assert.ok(back && Math.abs(back.front-0.20)<1e-9)
     draw(2.05)
     assert.ok(back.front<=0.031 && painter.pick(back.p.x,back.p.y)!==back.site,'back face fades and cannot be picked')
     assert.ok(painter.placedLabels.every(b=>!b.site || !painter.scene.bySite.get(b.site).far))
-    const front=painter.scene.sites.find(m=>m.site.kind==='node' && m.nz>0.5 && m.p.x>5 && m.p.x<895 && m.p.y>5 && m.p.y<555)
+    const front=painter.scene.sites.find(m=>m.visible && m.site.kind==='node' && m.nz>0.5 && m.p.x>5 && m.p.x<895 && m.p.y>5 && m.p.y<555)
     assert.ok(front && front.front>0.79 && painter.pick(front.p.x,front.p.y)===front.site)
     draw(1.38,{personalOnly:true})
     assert.equal(painter.scene.fibers.length,layout.personalFibers.length)
     assert.ok(painter.scene.fibers.every(f=>[f.from.site,f.to.site].every(s=>s.level || s.personal)))
     for (const zoom of [1.02, 1.38]) {
-      for (const site of [layout.sites.find(s => s.kind === 'node'), layout.sites.find(s => s.level === 2)]) {
+      for (const site of [layout.sites.find(s => !s.relay && s.kind === 'node'), layout.sites.find(s => !s.relay && s.level === 2)]) {
         assert.ok(draw(zoom, { hover: site }).includes(site), 'hover label at ' + zoom)
         assert.ok(draw(zoom, { selectedId: site.id }).includes(site), 'selected label at ' + zoom)
       }
@@ -680,6 +792,7 @@ async function checkAtlasUI(graph, zoomGraph) {
       assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20), png[25]], [width, height, 6])
     }
     checkBrainPalettes(graph)
+    checkSparseScaffold()
     checkTemporalPlayback(graph, time => frame(time))
     // Supply a local cache path for a read-only run against a real collection.
     checkSemanticZoom(zoomGraph ?? (process.env.ATLAS_CHECK_GRAPH
@@ -803,7 +916,7 @@ async function checkAtlasUI(graph, zoomGraph) {
 
     const supplemental = { ...graph.sources[1], id:'answer-extra', origin:'community', url:'https://www.zhihu.com/answer/99999' }
     const citations = [graph.sources[0], supplemental]
-      .map((s, i) => ({ ...s, rank: i + 1, quote: s.text, domain: s.region, stance: '原帖摘录' }))
+      .map((s, i) => ({ ...s, rank: i + 1, quote: s.text, domain: s.region, stance: i ? '原帖摘录' : '支持' }))
     const result = {
       answer: '核对两篇原帖[1][2]。',
       keyTakeaways: ['第一篇[1]', '第二篇[2]'],
@@ -812,7 +925,7 @@ async function checkAtlasUI(graph, zoomGraph) {
     }
     const seed = Array.from({ length: 8 }, (_, i) => ({ key: i + 1, question: '讨论' + i, result }))
     storage.setItem('zhicortex_kanshan_chat_reader', JSON.stringify(seed))
-    const sent = []
+    const sent = [], signals = []
     let finish,
       uid = 'reader'
     global.fetch = async (url, options) => {
@@ -821,6 +934,7 @@ async function checkAtlasUI(graph, zoomGraph) {
       if (url === '/api/graph') return { ok: true, json: async () => ({ graph }) }
       assert.equal(url, '/api/ask')
       sent.push(JSON.parse(options.body))
+      signals.push(options.signal)
       return new Promise((resolve) => {
         finish = () => resolve({ ok: true, json: async () => ({...result,graph:{...graph,sources:[...graph.sources,supplemental]}}) })
       })
@@ -1015,6 +1129,8 @@ async function checkAtlasUI(graph, zoomGraph) {
     app.update()
     assert.equal(brain().activeHighlight.focusedId, citations[1].id)
     assert.ok(brain().focusKey > oldKey)
+    assert.equal(component(app.tree, SourcePanel).props.source.id, citations[1].id)
+    assert.deepEqual(brain().citations.map(c => c.id), citations.map(c => c.id))
     for (const c of citations)
       assert.ok(brain().activeHighlight.domains.includes(brain().layout.byId.get(c.id).domain))
     brain().onSelect(graph.insights[0].id, 'insight')
@@ -1049,6 +1165,11 @@ async function checkAtlasUI(graph, zoomGraph) {
     assert.equal(chatHtml.querySelectorAll('.bot-prompts button').length, 3)
     assert.ok(!chatHtml.querySelector('.bot-citations').hasAttribute('open'))
     assert.ok(chatHtml.querySelector('.chat-footer form'))
+    const drawer = chatHtml.querySelector('.bot-citations')
+    assert.deepEqual(drawer.querySelectorAll('.cite-quote').map(el => el.textContent), citations.map(c => c.quote))
+    assert.equal(drawer.querySelectorAll('.cite-stance').length, 1)
+    assert.equal(drawer.querySelector('.cite-stance').textContent, '支持')
+    assert.deepEqual(drawer.querySelectorAll('a').map(el => el.getAttribute('href')), citations.map(c => c.url))
     app.unmount()
     app = mount(Page)
     await idle()
@@ -1079,7 +1200,7 @@ async function checkAtlasUI(graph, zoomGraph) {
     widget.update()
     assert.match(renderToStaticMarkup(widget.tree), /正在看「项目复盘」/)
     const dragTarget = target()
-    function drag(start, dx, dy) {
+    function drag(start, dx, dy, checkMove) {
       const ev = {
         button: 0,
         isPrimary: true,
@@ -1091,9 +1212,17 @@ async function checkAtlasUI(graph, zoomGraph) {
       }
       start.onPointerDown(ev)
       start.onPointerMove({ ...ev, clientX: 100 + dx, clientY: 100 + dy })
+      widget.update()
+      checkMove?.()
       start.onPointerUp(ev)
     }
-    drag(badge(), -4000, -4000)
+    const tilt = () => find(widget.tree, e => e.props.className === 'kanshan-motion').props.style['--kanshan-tilt']
+    drag(badge(), -4000, -4000, () => {
+      assert.equal(badge()['data-dragging'], true)
+      assert.equal(tilt(), '0deg', 'reduced motion keeps the actual drag without swing')
+    })
+    widget.update()
+    assert.equal(badge()['data-landed'], false)
     badge().onClick({ detail: 1 })
     widget.update()
     assert.equal(open, false)
@@ -1103,8 +1232,20 @@ async function checkAtlasUI(graph, zoomGraph) {
     badge().onClick({ detail: 1 })
     widget.update()
     assert.equal(open, true)
-    drag(component(widget.tree, 'header').props, 4000, 4000)
+    const oldMedia = win.matchMedia
+    win.matchMedia = () => ({matches:false})
+    drag(component(widget.tree, 'header').props, 4000, 4000, () => {
+      assert.equal(tilt(), '15deg')
+      assert.equal(find(widget.tree, e => e.props.className === 'bot-window').props['data-dragging'], true)
+    })
+    win.matchMedia = oldMedia
     widget.update()
+    assert.equal(badge()['data-dragging'], false)
+    assert.equal(badge()['data-landed'], true)
+    assert.equal(tilt(), '0deg')
+    await new Promise(resolve => setTimeout(resolve, 355))
+    widget.update()
+    assert.equal(badge()['data-landed'], false)
     assert.deepEqual(JSON.parse(storage.getItem('zhicortex_kanshan_pos')), { x: 948, y: 670 })
     win.innerWidth = 390
     win.innerHeight = 680
@@ -1160,6 +1301,88 @@ async function checkAtlasUI(graph, zoomGraph) {
     app.update()
     assert.ok(brain().layout.byId.has(supplemental.id))
     assert.equal(brain().activeHighlight.focusedId, supplemental.id)
+    assert.equal(component(app.tree, SourcePanel).props.source.id, supplemental.id)
+    const assistant = mount(() => Bot(bot()))
+    const conversation = mount(() => Chat(component(assistant.tree, Chat).props))
+    const updateChat = () => { app.update(); assistant.update(); conversation.update() }
+    const chips = () => elements(find(conversation.tree, e => e.props.className === 'bot-prompts')).filter(e => e.type === 'button')
+    const beforeShuffle = sent.length
+    button(conversation.tree, '换一批').props.onClick()
+    conversation.update()
+    assert.deepEqual(chips().map(e => e.props.children), guideFor(bot().context).extraPrompts)
+    button(conversation.tree, '收起').props.onClick()
+    conversation.update()
+    assert.equal(button(conversation.tree, '推荐提问').props['aria-expanded'], false)
+    component(app.tree, SourcePanel).props.onAsk()
+    updateChat()
+    assert.deepEqual(chips().map(e => e.props.children), guideFor(bot().context).prompts)
+    assert.equal(sent.length, beforeShuffle)
+    chips()[0].props.onClick()
+    updateChat()
+    assert.equal(button(conversation.tree, '推荐提问').props['aria-expanded'], false)
+    const head = () => find(assistant.tree, e => e.props.className === 'bot-head-avatar').props
+    assert.equal(head()['data-pending'], true)
+    assert.equal(button(assistant.tree, '问问看山').props['data-thinking'], true)
+    assert.ok(renderToStaticMarkup(assistant.tree).includes('正在翻阅思考…'))
+    const reading = html(conversation.tree)
+    assert.equal(reading.querySelectorAll('.bot-mini[data-pending="true"]').length, 1)
+    assert.equal(reading.querySelectorAll('.typing-dots i').length, 3)
+    button(conversation.tree, '停止').props.onClick()
+    updateChat()
+    assert.ok(signals.at(-1).aborted)
+    assert.equal(head()['data-pending'], false)
+    finish()
+    await idle()
+    updateChat()
+    assert.equal(bot().chat.turns.length, 10)
+    assert.equal(brain().citations.length, 0)
+    assert.equal(readMemory(storage, uid).length, 10)
+
+    bot().onAsk('再比较两篇原帖')
+    updateChat()
+    const deletedKey = bot().chat.turns[0].key
+    button(conversation.tree, '删除').props.onClick()
+    updateChat()
+    assert.ok(bot().chat.pending && !bot().chat.turns.some(t => t.key === deletedKey))
+    finish()
+    await idle()
+    updateChat()
+    assert.equal(head()['data-fresh'], true)
+    assert.equal(readMemory(storage, uid).length, 10)
+    assert.ok(!readMemory(storage, uid).some(t => t.key === deletedKey))
+    const lastReply = elements(conversation.tree).filter(el => el.props.className === 'reply-actions').at(-1)
+    const clipboard = Object.getOwnPropertyDescriptor(navigator, 'clipboard')
+    let copied
+    try {
+      Object.defineProperty(navigator, 'clipboard', {configurable:true, value:{writeText: async text => { copied = text }}})
+      button(lastReply, '复制').props.onClick()
+      await idle()
+      conversation.update()
+      assert.equal(copied, [result.answer, ...result.keyTakeaways.map(s => '• ' + s)].join('\n'))
+      assert.ok(button(conversation.tree, '已复制'))
+    } finally {
+      if (clipboard) Object.defineProperty(navigator, 'clipboard', clipboard)
+      else delete navigator.clipboard
+    }
+    component(lastReply, 'button').props.onClick()
+    updateChat()
+    assert.equal(component(app.tree, SourcePanel).props.source.id, citations[0].id)
+    assert.deepEqual(brain().activeHighlight.nodeIds, citations.map(c => c.id))
+    button(lastReply, '删除').props.onClick()
+    updateChat()
+    assert.equal(readMemory(storage, uid).length, 9)
+    assert.equal(brain().citations.length, 0)
+    // Delete the turn holding the shared snapshot and reload its remaining citations.
+    const snapshotOwner = bot().chat.turns.find(t => t.evidence?.some(s => s.id === supplemental.id))
+    assert.ok(snapshotOwner)
+    bot().chat.removeTurn(snapshotOwner.key)
+    updateChat()
+    const surviving = readMemory(storage, uid)
+    assert.ok(!surviving.some(t => t.key === snapshotOwner.key))
+    assert.ok(surviving.some(t => t.evidence?.some(s => s.id === supplemental.id)))
+    conversation.unmount()
+    assistant.unmount()
+    console.log('PASS mascot drag, landing and thinking states, prompt rotation, stop, copy, deletion and citation detail')
     bot().onAsk('展开说说第 2 点')
     app.update()
     bot().chat.forget()

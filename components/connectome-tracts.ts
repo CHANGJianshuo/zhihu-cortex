@@ -78,7 +78,7 @@ export function insightTract(
 
 export function neuralTracts(sites: Site[], personalOnly: boolean): Fiber[] {
   const nodes = sites.filter(
-    (s) => s.kind === 'node' && (!personalOnly || s.personal),
+    (s) => s.kind === 'node' && (!personalOnly || (s.personal && !s.relay)),
   )
   const members = new Map<Site, Site[]>()
   for (const node of nodes) {

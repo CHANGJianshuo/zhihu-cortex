@@ -46,6 +46,20 @@ export function recentHistory(turns: ChatTurn[]) {
     .slice(-6)
 }
 
+// Keep shared source snapshots available when the turn that first cited them is deleted.
+function withoutTurn(turns: ChatTurn[], key: number) {
+  const snapshots = new Map(turns.find(t => t.key === key)?.evidence?.map(s => [s.id, s]))
+  return turns.filter(t => t.key !== key).map(t => {
+    const inherited = (t.result?.citations ?? []).flatMap(c => {
+      const source = snapshots.get(c.id)
+      if (!source) return []
+      snapshots.delete(c.id)
+      return t.evidence?.some(s => s.id === c.id) ? [] : [source]
+    })
+    return inherited.length ? { ...t, evidence: [...(t.evidence ?? []), ...inherited] } : t
+  })
+}
+
 type Marker = ReturnType<typeof previewCitations>[number]
 export function useCollectionChat(uid: string | undefined) {
   const [memory, setMemory] = useState<{ owner?: string; turns: ChatTurn[] }>({ turns: [] })
@@ -56,6 +70,8 @@ export function useCollectionChat(uid: string | undefined) {
   const [pending, setPending] = useState(false)
   const [storageNote, setStorageNote] = useState('')
   const request = useRef<AbortController | null>(null)
+  const shownTurn = useRef<number | undefined>(undefined)
+  const inFlightTurn = useRef<number | undefined>(undefined)
   const overlay = useRef(0)
   const owner = useRef(uid)
   owner.current = uid
@@ -64,6 +80,7 @@ export function useCollectionChat(uid: string | undefined) {
   function show(rows: Marker[], key?: number, id = rows[0]?.id) {
     setMarkers(rows)
     setFocused(id)
+    shownTurn.current = key
     setTurnKey(key)
     bumpFocus((n) => n + 1)
   }
@@ -74,6 +91,7 @@ export function useCollectionChat(uid: string | undefined) {
   function cancel() {
     request.current?.abort()
     request.current = null
+    inFlightTurn.current = undefined
     setPending(false)
     setMemory((m) => ({ ...m, turns: m.turns.filter((t) => t.result || t.error) }))
     clear()
@@ -94,7 +112,8 @@ export function useCollectionChat(uid: string | undefined) {
       if (!uid || (e.key !== memoryKey(uid) && e.key !== null)) return
       try {
         const stored = readMemory(window.localStorage, uid)
-        if (!stored.length) cancel()
+        if (!stored.length && window.localStorage.getItem(memoryKey(uid)) === null) cancel()
+        else if (shownTurn.current !== inFlightTurn.current && !stored.some(t => t.key === shownTurn.current)) clear()
         setMemory((m) => ({
           owner: uid,
           turns: [
@@ -124,6 +143,18 @@ export function useCollectionChat(uid: string | undefined) {
       } catch {
         setStorageNote('浏览器未能删除已保存的记忆。')
       }
+    }
+  }
+  function removeTurn(key: number) {
+    if (!uid || owner.current !== uid || !turns.some(t => t.key === key && t.result)) return
+    if (shownTurn.current === key) clear()
+    setMemory(m => ({ ...m, turns: withoutTurn(m.turns, key) }))
+    try {
+      const storage = window.localStorage
+      storage.setItem(memoryKey(uid), JSON.stringify(withoutTurn(readMemory(storage, uid), key)))
+      setStorageNote('')
+    } catch {
+      setStorageNote('此轮已从页面移除，浏览器未能更新聊天记忆。')
     }
   }
   function activate(turn: ChatTurn, id: string) {
@@ -167,6 +198,7 @@ export function useCollectionChat(uid: string | undefined) {
       anchorIds,
       topic,
     )
+    inFlightTurn.current = key
     show(previewCitations(candidates), key)
     setPending(true)
     setMemory({ owner: uid, turns: [...turns, { key, question: q }] })
@@ -184,24 +216,23 @@ export function useCollectionChat(uid: string | undefined) {
       } = (await response.json()) as ChatAnswer & { graph?: Graph; error?: string }
       if (!response.ok || error) throw Error(error || '提问未完成，请重试。')
       if (request.current !== controller || owner.current !== uid) return
-      const known = new Set(turns.flatMap((t) => t.evidence?.map((s) => s.id) ?? []))
-      const byId = new Map([...graph.sources, ...(updated?.sources ?? [])].map((s) => [s.id, s]))
-      const evidence = result.citations.flatMap((c) => {
+      const byId = new Map([...turns.flatMap(t => t.evidence ?? []), ...graph.sources, ...(updated?.sources ?? [])].map(s => [s.id, s]))
+      const evidence = result.citations.flatMap(c => {
         const source = byId.get(c.id)
-        return source && !known.has(c.id)
-          ? [{ ...source, text: c.quote || source.text.slice(0, 360) }]
-          : []
+        return source ? [source] : []
       })
       const turn: ChatTurn = { key, question: q, result, evidence }
-      const next = [...turns, turn]
-      setMemory({ owner: uid, turns: next })
+      function complete(rows: ChatTurn[]) {
+        const others = rows.filter(t => t.key !== key)
+        const known = new Set(others.flatMap(t => t.evidence?.map(s => s.id) ?? []))
+        const shared = { ...turn, evidence: evidence.filter(s => !known.has(s.id)) }
+        return [...others, shared].sort((a, b) => a.key - b.key)
+      }
+      setMemory(m => ({ ...m, turns: complete(m.turns) }))
       try {
+        // Append only this result. Other turns may have been deleted while it ran.
         const existing = readMemory(window.localStorage, uid)
-        const merged = [...new Map([...existing, ...next].map((t) => [t.key, t])).values()].sort(
-          (a, b) => a.key - b.key,
-        )
-        window.localStorage.setItem(memoryKey(uid), JSON.stringify(merged.filter((t) => t.result)))
-        setMemory({ owner: uid, turns: merged })
+        window.localStorage.setItem(memoryKey(uid), JSON.stringify(complete(existing)))
         setStorageNote('')
       } catch {
         setStorageNote('浏览器存储不可用，本轮对话仅在当前页面保留。')
@@ -209,17 +240,13 @@ export function useCollectionChat(uid: string | undefined) {
       if (version === overlay.current) show(result.citations, key)
     } catch (e) {
       if (request.current !== controller || owner.current !== uid) return
-      setMemory({
-        owner: uid,
-        turns: [
-          ...turns,
-          { key, question: q, error: e instanceof Error ? e.message : '提问未完成。' },
-        ],
-      })
+      const error = e instanceof Error ? e.message : '提问未完成。'
+      setMemory(m => ({ ...m, turns: m.turns.map(t => t.key === key ? { ...t, error } : t) }))
       if (version === overlay.current) clear()
     } finally {
       if (request.current === controller) {
         request.current = null
+        inFlightTurn.current = undefined
         setPending(false)
       }
     }
@@ -235,6 +262,7 @@ export function useCollectionChat(uid: string | undefined) {
     ready: !!uid && memory.owner === uid,
     clear,
     forget,
+    removeTurn,
     cancel,
     activate,
     preview,
@@ -248,6 +276,8 @@ export default function CopilotChat({
   chat,
   contextLabel,
   prompts,
+  extraPrompts = [],
+  promptScope,
   onAsk,
   onFocus,
   onPreview,
@@ -257,6 +287,8 @@ export default function CopilotChat({
   chat: CollectionChat
   contextLabel: string
   prompts: string[]
+  extraPrompts?: string[]
+  promptScope?: string
   enabled: boolean
   greeting: string
   onAsk: (question: string) => void
@@ -264,6 +296,33 @@ export default function CopilotChat({
   onPreview: (q: string) => void
 }) {
   const [draft, setDraft] = useState('')
+  const [expanded, setExpanded] = useState(true)
+  const [alternate, setAlternate] = useState(false)
+  const [copyNote, setCopyNote] = useState<{ key: number; text: string } | null>(null)
+  const promptKey = JSON.stringify([promptScope, contextLabel, prompts, extraPrompts])
+  const empty = !chat.turns.length
+  useEffect(() => {
+    setExpanded(true)
+    setAlternate(false)
+  }, [promptKey])
+  useEffect(() => {
+    if (empty) setExpanded(true)
+  }, [empty])
+  useEffect(() => {
+    if (!copyNote) return
+    const timer = setTimeout(() => setCopyNote(null), 1800)
+    return () => clearTimeout(timer)
+  }, [copyNote])
+  async function copyAnswer(turn: ChatTurn) {
+    if (!turn.result) return
+    const { answer, keyTakeaways } = turn.result
+    try {
+      await navigator.clipboard.writeText([answer, ...keyTakeaways.map(s => '• ' + s)].join('\n'))
+      setCopyNote({ key: turn.key, text: '已复制' })
+    } catch {
+      setCopyNote({ key: turn.key, text: '复制失败，可选中文字复制' })
+    }
+  }
   const messages = useRef<HTMLDivElement>(null)
   const preview = useRef(onPreview)
   preview.current = onPreview
@@ -279,6 +338,7 @@ export default function CopilotChat({
   function submit(text: string) {
     if (!enabled || !text.trim() || chat.pending) return
     setDraft('')
+    setExpanded(false)
     onAsk(text.trim())
   }
   function linked(text: string, turn: ChatTurn) {
@@ -306,8 +366,8 @@ export default function CopilotChat({
         {chat.turns.map((t) => (
           <article className="bot-turn" key={t.key}>
             <p className="bot-question">{t.question}</p>
-            <div className="bot-reply">
-              <img className="bot-mini" src="/kanshan-2d-avatar.png" alt="" draggable={false} />
+            <div className="bot-reply" data-complete={!!t.result}>
+              <img className="bot-mini" data-pending={!t.result && !t.error} src="/kanshan-2d-avatar.png" alt="" draggable={false} />
               <div>
                 {t.result ? (
                   <>
@@ -322,23 +382,33 @@ export default function CopilotChat({
                     {t.result.citations.length > 0 && <details className="bot-citations">
                       <summary>相关参考回答（{t.result.citations.length}）</summary>
                       {t.result.citations.map((c) => (
-                        <div key={c.id}>
-                          <button
-                            aria-pressed={chat.turnKey === t.key && chat.focused === c.id}
-                            title={c.quote}
-                            onClick={() => onFocus(t, c.id)}
-                          >
-                            [{c.rank}] {c.title}
-                          </button>
-                          <small>
-                            {c.origin === 'personal' ? '★ 我的收藏' : '知乎全站'} ·{' '}
-                            <a href={c.url} target="_blank" rel="noreferrer">
-                              原帖 ↗
-                            </a>
-                          </small>
+                        <div className="cite-item" key={c.id}>
+                          <div className="cite-heading">
+                            <button
+                              aria-pressed={chat.turnKey === t.key && chat.focused === c.id}
+                              title={c.quote}
+                              onClick={() => onFocus(t, c.id)}
+                            >
+                              [{c.rank}] {c.title}
+                            </button>
+                            <small>
+                              {c.origin === 'personal' ? '★ 我的收藏' : '知乎全站'}
+                              {c.stance && c.stance !== '原帖摘录' && <span className="cite-stance">{c.stance}</span>}
+                              {' · '}
+                              <a href={c.url} target="_blank" rel="noreferrer">
+                                原帖 ↗
+                              </a>
+                            </small>
+                          </div>
+                          <p className="cite-quote">{c.quote}</p>
                         </div>
                       ))}
                     </details>}
+                    <div className="reply-actions">
+                      {!!t.result.citations.length && <button type="button" onClick={() => onFocus(t, t.result!.citations[0].id)}>点亮脑图 ({t.result.citations.length})</button>}
+                      <button type="button" onClick={() => void copyAnswer(t)} aria-live="polite">{copyNote?.key === t.key ? copyNote.text : '复制'}</button>
+                      <button type="button" onClick={() => chat.removeTurn(t.key)}>删除</button>
+                    </div>
                   </>
                 ) : t.error ? (
                   <p role="alert">
@@ -348,7 +418,7 @@ export default function CopilotChat({
                     </button>
                   </p>
                 ) : (
-                  <p role="status">正在翻阅相关原帖…</p>
+                  <p className="bot-reading" role="status"><span className="typing-dots" aria-hidden="true"><i /><i /><i /></span>正在结合你的收藏与知乎回答思考…</p>
                 )}
               </div>
             </div>
@@ -364,12 +434,18 @@ export default function CopilotChat({
         {chat.storageNote && <small role="status">{chat.storageNote}</small>}
       </div>
       {prompts.length > 0 && (
-        <section className="bot-prompts" aria-label="推荐提问">
-          <span className="bot-context" title={contextLabel}>当前围绕：{contextLabel}</span>
-          <strong>推荐提问</strong>
-          {prompts.map((q) => (
-            <button key={q} disabled={!enabled || chat.pending} onClick={() => submit(q)}>{q}</button>
-          ))}
+        <section className="bot-prompt-panel" aria-label="推荐提问">
+          <div className="prompt-controls">
+            <span className="bot-context" title={contextLabel}>当前围绕：{contextLabel}</span>
+            {!!extraPrompts.length && <button type="button" onClick={() => { setAlternate(a => !a); setExpanded(true) }}>换一批</button>}
+            {!empty && <button type="button" aria-expanded={expanded} onClick={() => setExpanded(v => !v)}>{expanded ? '收起' : '推荐提问'}</button>}
+          </div>
+          {expanded && <div className="bot-prompts">
+            <strong>推荐提问</strong>
+            {(alternate ? extraPrompts : prompts).map(q => (
+              <button key={q} disabled={!enabled || chat.pending} onClick={() => submit(q)}>{q}</button>
+            ))}
+          </div>}
         </section>
       )}
       <footer className="chat-footer">
@@ -391,7 +467,9 @@ export default function CopilotChat({
               if (e.target.value.trim().length < 2) onPreview('')
             }}
           />
-          <button disabled={!enabled || !draft.trim() || chat.pending}>提问</button>
+          {chat.pending
+            ? <button type="button" className="chat-stop" onClick={chat.cancel}>停止</button>
+            : <button type="submit" disabled={!enabled || !draft.trim()}>提问</button>}
         </form>
       </footer>
     </div>

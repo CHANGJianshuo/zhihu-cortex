@@ -183,6 +183,17 @@ function buildLayout(
         .map((a) => a.topic),
     ),
   ].sort()
+  // A single topic still occupies both cerebellar wings. Source order can
+  // change on refresh, so split the stable IDs rather than the input array.
+  const rightWing = new Set(
+    cbTopics.length === 1
+      ? [...routed]
+          .filter(([, a]) => a.domain === cerebellumDomain)
+          .map(([id]) => id)
+          .sort()
+          .filter((_, i) => i % 2 === 1)
+      : [],
+  )
   for (const src of sources) {
     const posterior = routed.get(src.id)
     const region = posterior?.domain.region ?? corticalRegion(src)
@@ -192,7 +203,10 @@ function buildLayout(
       posterior?.domain === brainstemDomain
         ? 4
         : posterior
-          ? 2 + (cbTopics.indexOf(topic) % 2)
+          ? 2 +
+            (cbTopics.length === 1
+              ? Number(rightWing.has(src.id))
+              : cbTopics.indexOf(topic) % 2)
           : side === 'left'
             ? 0
             : 1
@@ -202,19 +216,18 @@ function buildLayout(
     if (members) members.push(src)
     else topics.set(topic, [src])
   }
-  const reserved = new Set<string>([
-    brainstemDomain.region,
-    cerebellumDomain.region,
-  ])
-  for (const s of graph?.sources ?? []) {
+  const reserved = new Set(domains.map((d) => d.region))
+  for (const s of sources) {
     reserved.add(corticalRegion(s))
     reserved.add(s.id)
   }
   for (const i of graph?.insights ?? []) reserved.add(i.id)
-  const topicId = (name: string, parent: string) =>
-    reserved.has(name) || byId.has(name)
-      ? JSON.stringify(['topic', parent, name])
-      : name
+  function availableId(preferred: string, fallback: string) {
+    let id = preferred
+    for (let i = 0; reserved.has(id) || byId.has(id); i++)
+      id = i === 0 ? fallback : fallback + '/' + i
+    return id
+  }
   let maxYear = 0
   function timestamp(src: Source) {
     const seconds = sourceTime(src, basis)
@@ -238,31 +251,43 @@ function buildLayout(
   }
   for (const [part, chart] of charts.entries()) {
     const groupsByRegion = groups[part]
+    const canonical = domains
+      .filter((d) =>
+        chart.locus
+          ? d.locus === chart.locus
+          : !d.locus && (d.side === 'left') === chart.side < 0,
+      )
+      .map((d) => d.region)
     const names = graph
-      ? [...groupsByRegion.keys()].sort()
-      : domains
-          .filter((d) =>
-            chart.locus
-              ? d.locus === chart.locus
-              : !d.locus && (d.side === 'left') === chart.side < 0,
-          )
-          .map((d) => d.region)
-    if (!names.length) continue
+      ? [...new Set([...canonical, ...groupsByRegion.keys()])].sort()
+      : canonical
+    const floor = chart.locus === 'brainstem' ? 36 : chart.locus ? 34 : 52
     const specs = names.map((domain) => {
       const grouped = groupsByRegion.get(domain)
-      if (grouped)
-        return [...grouped]
-          .sort(([a], [b]) => a.localeCompare(b))
-          .map(([name, sources]) => ({ name, sources, count: sources.length }))
+      if (grouped) {
+        const topics = [...grouped].sort(([a], [b]) => a.localeCompare(b))
+        const total = topics.reduce((n, [, posts]) => n + posts.length, 0)
+        const extra = Math.max(0, floor - total)
+        return topics.map(([name, sources], k) => ({
+          name,
+          sources,
+          count:
+            sources.length +
+            Math.floor(((k + 1) * extra) / topics.length) -
+            Math.floor((k * extra) / topics.length),
+        }))
+      }
       const topics = chart.locus ? 2 : 3
-      const budget =
-        chart.locus === 'brainstem'
+      const budget = graph
+        ? floor
+        : chart.locus === 'brainstem'
           ? 20
           : chart.locus
             ? 30
             : Math.round(150 / names.length)
       return Array.from({ length: topics }, (_, k) => ({
-        name: 'preview/' + part + '/' + domain + '/' + k,
+        name:
+          (graph ? 'scaffold/' : 'preview/') + part + '/' + domain + '/' + k,
         sources: [] as Source[],
         count:
           Math.floor(((k + 1) * budget) / topics) -
@@ -341,9 +366,9 @@ function buildLayout(
         const depth = 0.66 + 0.12 * seed
         const topic: Site = {
           ...position(chart, center, depth),
-          id: topicId(name, hub.id),
-          label: graph ? name : '',
-          relay: !graph,
+          id: availableId(name, JSON.stringify(['topic', hub.id, name])),
+          label: posts.length ? name : '',
+          relay: !posts.length,
           kind: 'cluster',
           level: 2,
           cluster: hub,
@@ -359,8 +384,14 @@ function buildLayout(
         )
         const coreCount = Math.round(count * 0.32)
         for (let j = 0; j < count; j++) {
-          const src = ordered[j],
-            id = src?.id ?? 'synapse/' + part + '/' + i + '/' + k + '/' + j
+          // Interleave sparse real answers with padding through both depth strata.
+          const index = Math.floor((j * ordered.length) / count)
+          const src =
+            Math.floor(((j + 1) * ordered.length) / count) > index
+              ? ordered[index]
+              : undefined
+          const slotId = 'synapse/' + part + '/' + i + '/' + k + '/' + j
+          const id = src?.id ?? availableId(slotId, slotId + '/relay')
           const noise = sourceSeed('depth/' + id) / 4294967296,
             floor = Math.max(0.72, depth + 0.002)
           const fold =
@@ -388,12 +419,30 @@ function buildLayout(
   separateAnswers(sites.filter((s) => s.kind === 'node'))
   const fibers = neuralTracts(sites, false),
     personalFibers = neuralTracts(sites, true)
+  const hasRelays = sites.some((s) => s.relay)
+  // Padding can become a parent in the anatomical tree. Reconnect real
+  // answers through real parents for the foreground of a padded account.
+  const activeFibers =
+    graph && hasRelays
+      ? neuralTracts(
+          sites.filter((s) => !s.relay),
+          false,
+        )
+      : fibers
   for (const insight of graph?.insights ?? []) {
     const a = byId.get(insight.sources[0]),
       b = byId.get(insight.sources[1])
-    if (!a || !b || a === b) continue
+    if (
+      a?.kind !== 'node' ||
+      b?.kind !== 'node' ||
+      a.relay ||
+      b.relay ||
+      a === b
+    )
+      continue
     const fiber = insightTract(a, b, insight)
     fibers.push(fiber)
+    if (activeFibers !== fibers) activeFibers.push(fiber)
     if (a.personal && b.personal) personalFibers.push(fiber)
     register({
       id: insight.id,
@@ -413,7 +462,16 @@ function buildLayout(
           : undefined,
     })
   }
-  return { sites, byId, fibers, personalFibers, maxYear, preview: !graph }
+  return {
+    sites,
+    byId,
+    fibers,
+    activeFibers,
+    personalFibers,
+    hasRelays,
+    maxYear,
+    preview: !graph,
+  }
 }
 export function shortestAngle(target: number, current: number) {
   return (

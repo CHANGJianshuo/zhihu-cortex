@@ -150,6 +150,7 @@ export default function Page() {
     [savedGraph, setGraph] = useState<Graph | null>(null)
   const chat = useCollectionChat(user?.uid)
   const [botOpen, setBotOpen] = useState(false)
+  const [promptRevision, refreshPrompts] = useState(0)
   const [botTarget, setBotTarget] = useState<BotContext | null>(null)
   const [selection, select] = useState<Selection | null>(null),
     [choice, setChoice] = useState(0),
@@ -294,6 +295,7 @@ export default function Page() {
   const botContext = botOpen && botTarget ? botTarget : panelContext
   function openKanshanFor(target: BotContext) {
     chat.clear()
+    refreshPrompts(n => n + 1)
     setBotTarget(target)
     setBotOpen(true)
     if (stage === 'brain' && target.id) {
@@ -535,7 +537,8 @@ export default function Page() {
       stageElement.current?.scrollIntoView({ block: 'start' })
   }
   function questionContext(q: string) {
-    const suggested = guideFor(botContext).prompts.includes(q)
+    const guide = guideFor(botContext)
+    const suggested = guide.prompts.includes(q) || guide.extraPrompts.includes(q)
     const previous = chat.turns.at(-1)?.result
     if (!suggested && previous &&
       (previous.followUps.includes(q) || /那我|展开|第\s*[0-9一二三四五六]+\s*点/.test(q))) {
@@ -556,6 +559,10 @@ export default function Page() {
   function focusCitation(turn: ChatTurn, id: string) {
     showEvidence()
     chat.activate(turn, id)
+    if (visibleSources.has(id) || graph?.sources.some(s => s.id === id) || supplements.some(s => s.id === id)) {
+      select({ kind: 'node', id })
+      scrollPanelToTop(panel.current, false)
+    }
   }
   function riverLocate(id: string) {
     const site = layout.byId.get(id)
@@ -962,7 +969,7 @@ export default function Page() {
           )}
         </div>
       </footer>
-      <KanshanBot key={user?.uid ?? 'guest'} chat={chat} context={botContext} open={botOpen} onOpen={open => { setBotTarget(null); setBotOpen(open) }}
+      <KanshanBot key={user?.uid ?? 'guest'} chat={chat} context={botContext} promptRevision={promptRevision} open={botOpen} onOpen={open => { setBotTarget(null); setBotOpen(open) }}
         onAsk={askCollection} onFocus={focusCitation} onConnect={() => setDialog('oauth')}
         onPreview={q => {
           if (!graph || stage !== 'brain') return
