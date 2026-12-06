@@ -121,12 +121,59 @@ async function check(tmp) {
   assert.match(render(InsightPanel,{...props,insight:{...legal,variables:undefined}}),/核心分歧焦点与各方前提/)
   assert.match(render(SourcePanel,{...props,source:sources[0]}),/更多相关回答（6）/)
   const { TimelineBar,YearPanel }=require('../components/TimelineBar.tsx')
-  const timeline=render(TimelineBar,{sources,year:2020})
+  const { timelineBasis,timelineYears }=require('../lib/insight-lens.ts')
+  const { makeLayout }=require('../components/cortex-layout.ts')
+  assert.equal(timelineBasis(sources),'saved')
+  const savedSeries=timelineYears(sources,'saved')
+  const timeline=render(TimelineBar,{series:savedSeries,year:2020})
   assert.equal(timeline.split('role="slider"').length-1,1)
-  assert.match(timeline,/2020 年新增 2 篇 · 累计 2 篇/)
-  const period=render(YearPanel,{sources,year:2020,domain:s=>s.region})
+  assert.match(timeline,/收藏年份 · 2020 年新增 2 篇 · 累计 2 篇/)
+  const period=render(YearPanel,{series:savedSeries,year:2020,domain:s=>s.region})
   assert.match(period,/劳动与组织|职场与求职/)
   assert.doesNotMatch(period,/项目复盘与预算规划 1</)
+
+  const jan = year => Date.UTC(year, 0, 1) / 1000
+  const batch = [
+    { ...sources[0], saved:jan(2025), created:jan(2015), edited:jan(2020) },
+    { ...sources[3], saved:jan(2025), created:undefined, edited:jan(2021) },
+    { ...sources[6], saved:jan(2025), created:undefined },
+    { ...sources[1], created:jan(2013) },
+    { ...sources[4], created:jan(2021) },
+    { ...sources[2], created:undefined },
+  ]
+  assert.equal(timelineBasis(batch),'content')
+  assert.equal(timelineBasis([...batch,{...sources[9],saved:jan(2022)}]),'content')
+  const batchLayout = makeLayout({...graph,sources:batch,insights:[]})
+  assert.deepEqual(batch.map(s => batchLayout.byId.get(s.id).year), [2015,2021,2025,2013,2021,undefined])
+  for (const personalOnly of [false,true]) {
+    const scoped = personalOnly ? batch.filter(s => s.origin === 'personal') : batch
+    const series = timelineYears(scoped,'content')
+    const bar = render(TimelineBar,{series,year:2021})
+    assert.equal(series.minYear,personalOnly ? 2015 : 2013)
+    assert.equal(series.maxYear,2025)
+    assert.match(bar,/left:0%/)
+    assert.match(bar,/left:100%/)
+    assert.match(bar, personalOnly ? /内容年份 · 2021 年 1 篇 · 累计 2 篇/ : /内容年份 · 2021 年 2 篇 · 累计 4 篇/)
+    const detail = render(YearPanel,{series,year:2021,domain:s=>s.region})
+    assert.match(detail,/2021 年的回答/)
+    assert.equal(detail.split('class="region-source"').length-1, personalOnly ? 1 : 2)
+    const all = render(TimelineBar,{series,year:null})
+    assert.match(all,personalOnly ? /共 3 篇/ : /5 篇有日期/)
+  }
+  const oneYear = timelineYears([batch[0]],'content')
+  assert.match(render(TimelineBar,{series:oneYear,year:null}),/left:50%/)
+  assert.equal(timelineYears([batch[5]],'content'),null)
+
+  const CopilotChat = require('../components/CopilotChat.tsx').default
+  const citations = sources.slice(0,3).map((s,i) => ({ ...s,rank:i+1,quote:s.text }))
+  const turn = { key:1,question:'如何复盘？',result:{ answer:'比较三篇原帖[1][2][3]。',keyTakeaways:[],followUps:[],citations } }
+  const markup = render(CopilotChat,{ sources,chat:{turns:[turn]} })
+  const { parse } = require('next/dist/compiled/node-html-parser')
+  const chat = parse(markup)
+  const messages = chat.querySelector('.chat-messages')
+  assert.equal(messages.querySelectorAll('.chat-source').length,3)
+  assert.equal(messages.querySelector('form'),null)
+  assert.ok(messages.parentNode.querySelector('.chat-footer > .chat-compose'))
   const { infer }=require('../lib/mining.ts')
   for(const kind of ['live','conflict']) {
     const row={p:0,title:legal.title,why:legal.explanation,bias:legal.bias,q:legal.quotes,rule:legal.rule}
@@ -139,7 +186,7 @@ async function check(tmp) {
     assert.equal(parsed.rule,legal.rule)
     assert.equal(parsed.variables,undefined)
   }
-  console.log('PASS recommendation deduplication, adaptive panels and inference, single-year timeline')
+  console.log('PASS recommendations, adaptive panels, saved/content timelines, brain years and separate chat footer')
 
   let searches=0
   Zhihu.prototype.data=async endpoint=>{
@@ -175,7 +222,6 @@ async function check(tmp) {
   assert.ok(extra.graph.sources.some(s=>s.id==='answer-999'))
   assert.equal(await fs.readFile(graphFile,'utf8'),original)
   const {highlightFor}=require('../lib/qa-retrieval.ts')
-  const {makeLayout}=require('../components/cortex-layout.ts')
   const layout=makeLayout(extra.graph)
   const mapped=extra.citations.map(c=>({ ...c, domain:layout.byId.get(c.id).domain,cluster:layout.byId.get(c.id).cluster.id }))
   const lit=highlightFor(mapped,mapped[0].id)

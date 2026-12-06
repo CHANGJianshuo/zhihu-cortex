@@ -17,7 +17,7 @@ import { Icon, Mark } from '../components/Icon'
 import { InsightPanel, Intro, kinds, SourcePanel } from '../components/Panel'
 import { makeLayout } from '../components/cortex-layout'
 import { domainOf } from '../lib/domains'
-import { matchesLens, practicalConflict, sourceYear, type Lens } from '../lib/insight-lens'
+import { matchesLens, practicalConflict, sourceYear, timelineBasis, timelineYears, type Lens } from '../lib/insight-lens'
 import type { Graph, Insight, Source } from '../lib/types'
 
 type User = {
@@ -145,7 +145,7 @@ export default function Page() {
     [resetKey, reset] = useState(0)
   const [personalOnly, setPersonalOnly] = useState(false)
   const [timeline, setTimeline] = useState(true),
-    [year, setYear] = useState<number | null>(null)
+    [selectedYear, setYear] = useState<number | null>(null)
   const [pane, setPane] = useState<'insights' | 'chat' | 'year'>('insights')
   const chat = useCollectionChat()
   const [locateKey, bumpLocate] = useState(0)
@@ -175,16 +175,24 @@ export default function Page() {
     panel = useRef<HTMLDivElement>(null),
     epoch = useRef(0),
     running = useRef(false)
+  const basis = useMemo(() => timelineBasis(graph?.sources ?? []), [graph])
+  const scopedSources = useMemo(() => {
+    const sources = graph?.sources ?? []
+    return personalOnly ? sources.filter(s => s.origin === 'personal') : sources
+  }, [graph, personalOnly])
+  const series = useMemo(() => timelineYears(scopedSources, basis), [scopedSources, basis])
+  const year = selectedYear !== null && series
+    ? Math.max(series.minYear, Math.min(selectedYear, series.maxYear))
+    : null
   const cutoff = timeline ? year : null
   const visibleSources = useMemo(() => {
     const sources = new Map<string, Source>()
-    for (const s of graph?.sources ?? []) {
-      if (personalOnly && s.origin !== 'personal') continue
-      if (cutoff != null && (sourceYear(s) ?? Infinity) > cutoff) continue
+    for (const s of scopedSources) {
+      if (cutoff != null && (sourceYear(s, basis) ?? Infinity) > cutoff) continue
       sources.set(s.id, s)
     }
     return sources
-  }, [graph, cutoff, personalOnly])
+  }, [scopedSources, basis, cutoff])
   const visibleInsights = useMemo(
     () =>
       graph?.insights.filter((i) => {
@@ -209,7 +217,7 @@ export default function Page() {
   const single =
     selection?.kind === 'node' ? visibleSources.get(selection.id) : null
   const region = selection?.kind === 'cluster' ? selection.id : null
-  const layout = useMemo(() => makeLayout(graph), [graph])
+  const layout = useMemo(() => makeLayout(graph, basis), [graph, basis])
   const selectedHub = region ? layout.byId.get(region) : undefined
   const isRegion = selectedHub?.level === 1
   const locus = selectedHub?.locus
@@ -538,7 +546,7 @@ export default function Page() {
   function toggleScope() {
     chat.switchScope(personalOnly ? 'personal' : 'all', personalOnly ? 'all' : 'personal')
     setPersonalOnly(!personalOnly)
-    if (pane !== 'chat') showOverview()
+    if (pane === 'insights') showOverview()
   }
   function changeYear(next: number | null) {
     setYear(next)
@@ -775,7 +783,7 @@ export default function Page() {
               )}
             </div>
             {graph && timeline && (
-              <TimelineBar sources={graph.sources} year={year} onYear={changeYear}
+              <TimelineBar series={series} year={year} onYear={changeYear}
                 onOpen={() => { setPane('year'); select(null); setLocated(null); scrollPanelToTop(panel.current, true) }} />
             )}
           </div>
@@ -811,7 +819,7 @@ export default function Page() {
               </div>
             )}
           </div>
-          <div className="panel-scroll" ref={panel}>
+          <div className={pane === 'chat' && graph ? 'panel-scroll chat-panel' : 'panel-scroll'} ref={panel}>
             {busyLabel && (
               <div className="work-status" role="status">
                 <span className="spinner" />
@@ -865,8 +873,8 @@ export default function Page() {
                 onAsk={askCollection}
                 onFocus={(turn, id, scroll) => chat.activate(turn, id, scroll)}
                 onPreview={q => chat.preview(graph, q, personalOnly, selectedId ?? undefined)} />
-            ) : pane === 'year' && year !== null ? (
-              <YearPanel year={year} sources={graph.sources} domain={s => layout.byId.get(s.id)?.domain ?? s.cluster}
+            ) : pane === 'year' && year !== null && series ? (
+              <YearPanel year={year} series={series} domain={s => layout.byId.get(s.id)?.domain ?? s.cluster}
                 onSelect={id => onSelect(id, 'node')} />
             ) : active ? (
               <>

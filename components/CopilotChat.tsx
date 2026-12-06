@@ -261,126 +261,130 @@ export default function CopilotChat({
   }
   return (
     <div className="copilot">
-      <div className="scope-tabs" role="group" aria-label="问答证据范围">
-        <button aria-pressed={personalOnly} onClick={() => { if (!personalOnly) onScope() }}>仅看收藏</button>
-        <button aria-pressed={!personalOnly} onClick={() => { if (personalOnly) onScope() }}>含外部补充</button>
-      </div>
-      {!chat.turns.length && (
-        <section>
-          <h2>我的收藏顾问</h2>
-          <p>说说你正在做的决定，从过去的收藏里找出可尝试的做法。</p>
-          <div className="chat-prompts">
-            {[
-              ...(context ? ['结合「' + context + '」，哪些建议适合我？'] : []),
-              ...starters,
-            ].map((q) => (
-              <button key={q} onClick={() => submit(q)}>
-                {q}
-              </button>
-            ))}
-          </div>
-        </section>
-      )}
-      {chat.turns.map((t, index) => (
-        <article
-          className="chat-turn"
-          key={t.key}
-          ref={index === chat.turns.length - 1 ? latest : null}
-        >
-          <h3>{t.question}</h3>
-          {t.error ? (
-            <div role="alert">
-              {t.error}{' '}
-              <button
-                className="link-control"
-                disabled={chat.pending}
-                onClick={() => submit(t.question)}
-              >
-                重试
-              </button>
-            </div>
-          ) : !t.result ? (
-            <p role="status">正在从相关收藏里梳理适合你的建议…</p>
-          ) : (
-            <>
-              <p className="chat-answer">{linked(t.result.answer, t)}</p>
-              {t.result.keyTakeaways.length > 0 && (
-                <ul>
-                  {t.result.keyTakeaways.map((s, i) => (
-                    <li key={i}>{linked(s, t)}</li>
-                  ))}
-                </ul>
-              )}
-              <h4>引用原帖</h4>
-              {t.result.citations.map((c) => (
-                <div
-                  key={c.id}
-                  id={'cite-' + t.key + '-' + c.id}
-                  className={
-                    'chat-source' +
-                    (chat.turnKey === t.key &&
-                    chat.highlight?.focusedId === c.id
-                      ? ' focused'
-                      : '')
-                  }
-                >
-                  <button
-                    className="cite-title"
-                    onFocus={() => onFocus(t, c.id)}
-                    onClick={() => onFocus(t, c.id, true)}
-                  >
-                    <b>{c.rank}</b>
-                    {c.title}
-                  </button>
-                  <p>{c.quote}</p>
-                  <footer>
-                    <span>
-                      {c.origin === 'personal' ? '★ 我的收藏' : '知乎补充参考'} ·{' '}
-                      {c.stance}
-                    </span>
-                    <button onClick={() => onFocus(t, c.id)}>定位脑图</button>
-                    <a href={c.url} target="_blank" rel="noreferrer">
-                      读原文 ↗
-                    </a>
-                  </footer>
-                </div>
+      <div className="chat-messages">
+        <div className="scope-tabs" role="group" aria-label="问答证据范围">
+          <button aria-pressed={personalOnly} onClick={() => { if (!personalOnly) onScope() }}>仅看收藏</button>
+          <button aria-pressed={!personalOnly} onClick={() => { if (personalOnly) onScope() }}>含外部补充</button>
+        </div>
+        {!chat.turns.length && (
+          <section>
+            <h2>我的收藏顾问</h2>
+            <p>说说你正在做的决定，从过去的收藏里找出可尝试的做法。</p>
+            <div className="chat-prompts">
+              {[
+                ...(context ? ['结合「' + context + '」，哪些建议适合我？'] : []),
+                ...starters,
+              ].map((q) => (
+                <button key={q} onClick={() => submit(q)}>
+                  {q}
+                </button>
               ))}
-              <div className="chat-prompts">
-                {t.result.followUps.map((q, i) => (
-                  <button
-                    key={i}
-                    disabled={chat.pending}
-                    onClick={() => submit(q)}
-                  >
-                    {q}
-                  </button>
-                ))}
+            </div>
+          </section>
+        )}
+        {chat.turns.map((t, index) => (
+          <article
+            className="chat-turn"
+            key={t.key}
+            ref={index === chat.turns.length - 1 ? latest : null}
+          >
+            <h3>{t.question}</h3>
+            {t.error ? (
+              <div role="alert">
+                {t.error}{' '}
+                <button
+                  className="link-control"
+                  disabled={chat.pending}
+                  onClick={() => submit(t.question)}
+                >
+                  重试
+                </button>
               </div>
-            </>
-          )}
-        </article>
-      ))}
-      <form
-        onSubmit={(e) => {
-          e.preventDefault()
-          submit(draft)
-        }}
-        className="chat-compose"
-      >
-        <input
-          aria-label="向收藏提问"
-          placeholder={
-            chat.turns.length ? '继续追问…' : '说说你的处境，问问收藏顾问…'
-          }
-          maxLength={600}
-          value={draft}
-          onChange={e => {
-            setDraft(e.target.value)
-            if (e.target.value.trim().length < 2) onPreview('')
+            ) : !t.result ? (
+              <p role="status">正在从相关收藏里梳理适合你的建议…</p>
+            ) : (
+              <>
+                <p className="chat-answer">{linked(t.result.answer, t)}</p>
+                {t.result.keyTakeaways.length > 0 && (
+                  <ul>
+                    {t.result.keyTakeaways.map((s, i) => (
+                      <li key={i}>{linked(s, t)}</li>
+                    ))}
+                  </ul>
+                )}
+                <h4>引用原帖</h4>
+                {t.result.citations.map((c) => (
+                  <div
+                    key={c.id}
+                    id={'cite-' + t.key + '-' + c.id}
+                    className={
+                      'chat-source' +
+                      (chat.turnKey === t.key &&
+                      chat.highlight?.focusedId === c.id
+                        ? ' focused'
+                        : '')
+                    }
+                  >
+                    <button
+                      className="cite-title"
+                      onFocus={() => onFocus(t, c.id)}
+                      onClick={() => onFocus(t, c.id, true)}
+                    >
+                      <b>{c.rank}</b>
+                      {c.title}
+                    </button>
+                    <p>{c.quote}</p>
+                    <footer>
+                      <span>
+                        {c.origin === 'personal' ? '★ 我的收藏' : '知乎补充参考'} ·{' '}
+                        {c.stance}
+                      </span>
+                      <button onClick={() => onFocus(t, c.id)}>定位脑图</button>
+                      <a href={c.url} target="_blank" rel="noreferrer">
+                        读原文 ↗
+                      </a>
+                    </footer>
+                  </div>
+                ))}
+                <div className="chat-prompts">
+                  {t.result.followUps.map((q, i) => (
+                    <button
+                      key={i}
+                      disabled={chat.pending}
+                      onClick={() => submit(q)}
+                    >
+                      {q}
+                    </button>
+                  ))}
+                </div>
+              </>
+            )}
+          </article>
+        ))}
+      </div>
+      <footer className="chat-footer">
+        <form
+          onSubmit={(e) => {
+            e.preventDefault()
+            submit(draft)
           }}
-        />
-        <button disabled={!draft.trim() || chat.pending}>提问</button>
-      </form>
+          className="chat-compose"
+        >
+          <input
+            aria-label="向收藏提问"
+            placeholder={
+              chat.turns.length ? '继续追问…' : '说说你的处境，问问收藏顾问…'
+            }
+            maxLength={600}
+            value={draft}
+            onChange={e => {
+              setDraft(e.target.value)
+              if (e.target.value.trim().length < 2) onPreview('')
+            }}
+          />
+          <button disabled={!draft.trim() || chat.pending}>提问</button>
+        </form>
+      </footer>
     </div>
   )
 }

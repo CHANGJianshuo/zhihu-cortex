@@ -5,7 +5,7 @@ import {
   domainOf,
   type Locus,
 } from '../lib/domains'
-import { sourceYear } from '../lib/insight-lens'
+import { sourceYear, timelineBasis } from '../lib/insight-lens'
 import type { Graph, Insight, Source } from '../lib/types'
 import {
   placeOnBrainstem,
@@ -234,7 +234,7 @@ function projectionControls(
     : [from, [0, -0.42, -0.3], [to[0] * 0.56, 0.07, -0.06], to]
 }
 
-export function makeLayout(graph: Graph | null) {
+export function makeLayout(graph: Graph | null, basis = timelineBasis(graph?.sources ?? [])) {
   const sites: Site[] = [],
     fibers: Fiber[] = [],
     byId = new Map<string, Site>()
@@ -357,13 +357,14 @@ export function makeLayout(graph: Graph | null) {
         const pu = fold(u + spread * r * Math.cos(theta), -0.975, 0.975) * -1
         const pv =
           1 - fold(v + spread * r * Math.sin(theta) * 0.68, 0.012, 0.988)
-        const year = sourceYear(src)
+        const year = sourceYear(src, basis)
+        const depthYear = year ?? sourceYear(src, 'content')
         const depth =
           0.91 +
           0.08 *
-            (year
+            (depthYear
               ? clamp(
-                  (year - 2015) / Math.max(1, new Date().getFullYear() - 2015),
+                  (depthYear - 2015) / Math.max(1, new Date().getFullYear() - 2015),
                   0,
                   1,
                 )
@@ -467,7 +468,7 @@ export function makeLayout(graph: Graph | null) {
           label: src.title,
           side: src.side === 'left' ? -1 : 1,
           cluster: topic,
-          year: sourceYear(src),
+          year: sourceYear(src, basis),
           personal: src.origin === 'personal',
           phase: azimuth * 6,
         }
