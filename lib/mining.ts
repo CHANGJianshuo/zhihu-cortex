@@ -4,36 +4,8 @@ import { clean } from "./corpus";
 
 export type Pair = { a: Source; b: Source; score: number };
 export type MineKind = Insight["kind"];
-const stop = new Set(
-  "如何 为什么 一个 可以 什么 怎么 哪些 这个 现在 还是 的人 时候 一些 什么样 我们 他们 这些 知乎".split(
-    " ",
-  ),
-);
-const memo = new Map<string, Set<string>>();
-export function grams(text: string) {
-  const hit = memo.get(text);
-  if (hit) return hit;
-  const out = new Set<string>();
-  for (const token of text.toLowerCase().match(/[a-z\d]+|[\u3400-\u9fff]+/g) ??
-    []) {
-    if (/^[a-z\d]/.test(token)) out.add(token);
-    else
-      for (let i = 1; i < token.length; i++) {
-        const part = token.slice(i - 1, i + 1);
-        if (!stop.has(part)) out.add(part);
-      }
-  }
-  if (memo.size > 20000) memo.clear();
-  memo.set(text, out);
-  return out;
-}
-function overlap(a: Set<string>, b: Set<string>) {
-  const [small, big] = a.size <= b.size ? [a, b] : [b, a];
-  let n = 0;
-  for (const t of small) if (big.has(t)) n++;
-  return n / Math.sqrt(Math.max(1, a.size * b.size));
-}
-export const affinity = (a: string, b: string) => overlap(grams(a), grams(b));
+import { affinity, grams, overlap } from "./affinity";
+export { affinity, grams } from "./affinity";
 const signals = [
   /没有|不建议|别|并非|反对|不适合|代价|失败|踩坑|风险|不需要|但是|问题在/g,
   /值得|应该|一定|推荐|适合|支持|可行|受益|优势|成功|建议/g,
@@ -272,8 +244,8 @@ const compact = (s: Source) => ({
 });
 const spec: Record<MineKind, string> = {
   conflict:
-    "选真正存在立场或实践选择分歧的配对。剥离各自默认的两个独立二元处境变量，四种处境必须逐条指定哪一方更适用及另一方失效原因。标题写成一个用户可以做出选择的问题。",
-  live: "回答用户的现实问题。找能支持两种不同选择的证据对，推断两个改变选择的处境开关和四种具体决策。明确区分作者经验和分析推断。",
+    "选真正存在立场或实践选择分歧的配对。区分实践取舍与概念、制度或事实解释之争。",
+  live: "回应用户的问题，明确双方立场及证据的适用边界，区分实践取舍与概念或机制之争。",
   detox:
     "选早期收藏与近半年新原帖讨论同一可检验论断的配对。解释旧论断当时的前提、后来的可观察改变、应如何更新。证据只支持局部修订就写局部修订，禁止只因年代不同就宣称过期。",
   bridge:
@@ -291,7 +263,7 @@ export async function infer(
   if (!pairs.length) return [];
   const sandbox = kind === "conflict" || kind === "live";
   const shape = sandbox
-    ? '"v":[["变量一","条件0","条件1"],["变量二","条件0","条件1"]],"d":[["A或B","胜出理由和另一方失效边界","可验证的下一步"],...四项，按00、01、10、11排序]'
+    ? '"v":[["变量一","条件0","条件1"],["变量二","条件0","条件1"]],"d":[["A或B","胜出理由和另一方失效边界","可验证的下一步"],...四项，按00、01、10、11排序],"rule":"分歧边界及各方前提"'
     : kind === "detox"
       ? '"old":"原前提","change":"发生的变化","rule":"更新后的准则"'
       : '"rule":"共同机制、变量映射、类比边界"';
@@ -306,7 +278,7 @@ export async function infer(
       shape +
       "}]}。每个字符串简明，不要 Markdown 或解释。结论必须能追溯至引文，禁止选择证据无关的配对。",
     "q[0]必须直接复制自A的“证据”原文原句，q[1]必须直接复制自B的“证据”原文原句，严禁改写或互换顺序。",
-    sandbox ? 'v严格输出2项，d严格输出4项（第一列仅填"A"或"B"）。' : "",
+    sandbox ? '只有个人行动选择使用 v 的两个变量和 d 的四项判断。定义、法律、历史、科学机制等争议省略 v 和 d，必须填写非空 why 和 rule，概括双方立场、证据边界。' : "",
     JSON.stringify(
       pairs.map((x, i) => ({ p: i, A: compact(x.a), B: compact(x.b) })),
     ),
@@ -378,8 +350,11 @@ function parseInsights(
     };
     if (kind === "conflict" || kind === "live") {
       const table = circumstances(row, a, b);
-      if (!table) continue;
-      Object.assign(item, table);
+      if (row.v != null || row.d != null) {
+        if (!table) continue;
+        Object.assign(item, table);
+      } else if (!str(row.rule)) continue;
+      if (str(row.rule)) item.rule = str(row.rule);
     } else {
       item.rule = str(row.rule);
       if (!item.rule) continue;

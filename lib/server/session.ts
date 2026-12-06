@@ -76,8 +76,8 @@ function unseal<T>(raw: string | undefined, name: string): T | null {
     return null
   }
 }
-function write(res: NextResponse, name: string, value: unknown, age: number) {
-  const secure = new URL(redirectUri()).protocol === 'https:'
+function write(res: NextResponse, name: string, value: unknown, age: number, req: NextRequest) {
+  const secure = new URL(requestOrigin(req)).protocol === 'https:'
   res.cookies.set(name, value === null ? '' : seal(value, name, age), {
     httpOnly: true,
     secure,
@@ -86,20 +86,37 @@ function write(res: NextResponse, name: string, value: unknown, age: number) {
     maxAge: age,
   })
 }
-export const redirectUri = () =>
-  process.env.ZHIHU_OAUTH_REDIRECT_URI ||
-  'http://localhost:3000/api/auth/zhihu/callback'
+export function requestOrigin(req: NextRequest) {
+  const first = (name: string) => req.headers.get(name)?.split(',')[0].trim()
+  const proto = first('x-forwarded-proto') ?? req.nextUrl.protocol.slice(0, -1)
+  const host = first('x-forwarded-host') ?? first('host') ?? req.nextUrl.host
+  if (/^https?$/.test(proto) && /^[a-z0-9.[\]:-]+$/i.test(host)) {
+    try { return new URL(proto + '://' + host).origin } catch { /* Invalid authority. */ }
+  }
+  return req.nextUrl.origin
+}
+export function redirectUri(req?: NextRequest) {
+  const configured = process.env.ZHIHU_OAUTH_REDIRECT_URI?.trim()
+  const origin = req ? requestOrigin(req) : undefined
+  if (configured) {
+    const url = new URL(configured)
+    const localDefault = ['localhost', '127.0.0.1', '[::1]'].includes(url.hostname) && url.port === '3000'
+    if (!origin || !localDefault || url.origin === origin) return url.href
+  }
+  return new URL('/api/auth/zhihu/callback', origin ?? 'http://localhost').href
+}
 export const session = (req: NextRequest) =>
   unseal<Session>(req.cookies.get(cookie)?.value, cookie)
 export const getGrant = (req: NextRequest) =>
   unseal<Grant>(req.cookies.get(pending)?.value, pending)
-export const setGrant = (res: NextResponse, data: Grant | null) =>
-  write(res, pending, data, data ? 600 : 0)
+export const setGrant = (res: NextResponse, data: Grant | null, req: NextRequest) =>
+  write(res, pending, data, data ? 600 : 0, req)
 export const setSession = (
   res: NextResponse,
   data: Session | null,
+  req: NextRequest,
   age = 86400,
-) => write(res, cookie, data, data ? age : 0)
+) => write(res, cookie, data, data ? age : 0, req)
 export function matchesState(actual: string, expected: string) {
   return timingSafeEqual(
     createHash('sha256').update(actual).digest(),
@@ -108,14 +125,8 @@ export function matchesState(actual: string, expected: string) {
 }
 export function validOrigin(req: NextRequest) {
   const origin = req.headers.get('origin')
-  const host = req.headers.get('host')
-  return (
-    (!origin ||
-      origin === req.nextUrl.origin ||
-      (host !== null && origin === req.nextUrl.protocol + '//' + host) ||
-      origin === new URL(redirectUri()).origin) &&
+  return (!origin || origin === requestOrigin(req)) &&
     req.headers.get('sec-fetch-site') !== 'cross-site'
-  )
 }
 export function json(data: unknown, status = 200) {
   return NextResponse.json(data, {

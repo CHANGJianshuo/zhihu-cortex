@@ -82,7 +82,7 @@ export async function build(
   });
 }
 
-export type ProbeMode = "live" | "challenge" | "collision" | "probe" | "bridge";
+export type ProbeMode = "live" | "challenge" | "probe" | "bridge";
 export async function probe(
   uid: string,
   token: string | undefined,
@@ -97,7 +97,7 @@ export async function probe(
     const api = new Zhihu(uid, token);
     const graph = await readGraph(uid);
     if (!graph) throw new Error("请先同步知乎收藏");
-    const collision = mode === "collision" || mode === "bridge";
+    const manualBridge = mode === "bridge";
     const challenge = mode === "challenge";
     const pinned = sourceIds
       .slice(0, 2)
@@ -126,7 +126,7 @@ export async function probe(
     let extra: Source[] = [];
     let pairs: Pair[];
     let communityOnly = false;
-    if (collision) {
+    if (manualBridge) {
       if (pinned.length !== 2 || pinned[0].id === pinned[1].id)
         throw new Error("请选择两处不同的证据锚点");
       if (pinned[0].side === "right" && pinned[1].side === "left")
@@ -211,7 +211,7 @@ export async function probe(
     }
     if (!pairs.length) throw new Error("缺少来自独立原帖的对照材料");
     const kind =
-      collision && pinned[0].side !== pinned[1].side ? "bridge" : "live";
+      manualBridge && pinned[0].side !== pinned[1].side ? "bridge" : "live";
     progress("已筛出 " + pairs.length + " 组对照，正在排队等待直答核验");
     const [insight] = await infer(
       api,

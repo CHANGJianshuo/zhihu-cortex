@@ -61,18 +61,5 @@ export function Icon({
 }
 
 export function Mark() {
-  return (
-    <svg
-      className="brand-mark"
-      aria-hidden="true"
-      viewBox="0 0 37 37"
-      fill="none"
-      stroke="currentColor"
-      strokeWidth="1.7"
-      strokeLinecap="round"
-    >
-      <path d="M16.8 3.3c-3.9 0-6.6 3.2-7.4 6.1-3.2.9-5.2 4-4.3 7-2.5 2.4-2.6 6.5.4 8.7-.1 3.4 2.3 5.8 5.5 5.9 1.4 2.2 3.6 3.2 5.8 2.8V3.3Zm3.5 0c4 0 6.6 3.2 7.4 6.1 3.2.9 5.2 4 4.3 7 2.5 2.4 2.6 6.5-.4 8.7.1 3.4-2.3 5.8-5.5 5.9-1.4 2.2-3.6 3.2-5.8 2.8V3.3Z" />
-      <path d="m9.6 10 3.8 3.9m-8 3.3 4.3 1.2 2.1 3.1m-.8 9.3 2.1-4.8m15.1-16-3.8 3.9m8 3.3-4.3 1.2-2.1 3.1m.8 9.3-2.1-4.8" />
-    </svg>
-  )
+  return <span className="brand-mark" aria-hidden="true">知</span>
 }

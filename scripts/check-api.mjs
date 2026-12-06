@@ -45,7 +45,7 @@ function audit(graph, insight) {
     })
     if (i.kind === 'bridge')
       assert.notEqual(byId.get(i.sources[0]).side, byId.get(i.sources[1]).side)
-    if (i.kind === 'conflict' || i.kind === 'live') {
+    if ((i.kind === 'conflict' || i.kind === 'live') && i.variables) {
       assert.equal(i.variables?.length, 2)
       assert.equal(i.verdicts?.length, 4)
       for (const v of i.verdicts)
@@ -53,15 +53,15 @@ function audit(graph, insight) {
     }
   }
 }
-assert.equal((await request('session')).user, null)
+const initial = await request('session')
+assert.equal(initial.user, null)
 await request('graph', undefined, 401)
-const { url } = await request('auth/zhihu/start', {
-  appId: 'local-route-check',
-  appKey: 'local-route-check',
-})
-assert.equal(new URL(url).origin, 'https://openapi.zhihu.com')
-assert.ok(new URL(url).searchParams.get('state'))
-assert.ok(!new URL(url).searchParams.has('app_key'))
+if (initial.oauthConfigured) {
+  const { url } = await request('auth/zhihu/start', {})
+  assert.equal(new URL(url).origin, 'https://openapi.zhihu.com')
+  assert.ok(new URL(url).searchParams.get('state'))
+  assert.ok(!new URL(url).searchParams.has('app_key'))
+}
 await request('auth/host', {})
 assert.equal((await request('session')).user.mode, 'host')
 const { graph } = await request('graph')

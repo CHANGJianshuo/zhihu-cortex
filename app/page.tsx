@@ -6,15 +6,18 @@ import {
   useMemo,
   useRef,
   useState,
-  type FormEvent,
 } from 'react'
 import Brain, { type BrainView } from '../components/Brain'
+import CopilotChat, { useCollectionChat } from '../components/CopilotChat'
+import { TimelineBar, YearPanel } from '../components/TimelineBar'
+import { OAuthForm } from '../components/OAuthForm'
+import { highlightFor } from '../lib/qa-retrieval'
 import Drawer from '../components/Drawer'
 import { Icon, Mark } from '../components/Icon'
 import { InsightPanel, Intro, kinds, SourcePanel } from '../components/Panel'
 import { makeLayout } from '../components/cortex-layout'
 import { domainOf } from '../lib/domains'
-import { matchesLens, sourceYear, type Lens } from '../lib/insight-lens'
+import { matchesLens, practicalConflict, sourceYear, type Lens } from '../lib/insight-lens'
 import type { Graph, Insight, Source } from '../lib/types'
 
 type User = {
@@ -49,7 +52,6 @@ const views: [BrainView, string][] = [
   ['right', '右脑'],
   ['top', '俯视'],
 ]
-const currentYear = new Date().getFullYear()
 async function api<T>(path: string, body?: unknown): Promise<T> {
   const r = await fetch(
     path,
@@ -131,13 +133,23 @@ export default function Page() {
   const [user, setUser] = useState<User | null>(null),
     [configured, setConfigured] = useState(false)
   const [ready, setReady] = useState(false),
-    [graph, setGraph] = useState<Graph | null>(null)
+    [savedGraph, setGraph] = useState<Graph | null>(null)
+  const [supplements, setSupplements] = useState<Source[]>([])
+  const graph = useMemo(() => {
+    if (!savedGraph || !supplements.length) return savedGraph
+    const known = new Set(savedGraph.sources.map(s => s.id))
+    return { ...savedGraph, sources: [...savedGraph.sources, ...supplements.filter(s => !known.has(s.id))] }
+  }, [savedGraph, supplements])
   const [lens, setLens] = useState<Lens>('all'),
     [view, setView] = useState<BrainView>('global'),
     [resetKey, reset] = useState(0)
   const [personalOnly, setPersonalOnly] = useState(false)
-  const [timeline, setTimeline] = useState(false),
-    [year, setYear] = useState(currentYear)
+  const [timeline, setTimeline] = useState(true),
+    [year, setYear] = useState<number | null>(null)
+  const [pane, setPane] = useState<'insights' | 'chat' | 'year'>('insights')
+  const chat = useCollectionChat()
+  const [locateKey, bumpLocate] = useState(0)
+  const [located, setLocated] = useState<string | null>(null)
   const [selection, select] = useState<Selection | null>(null),
     [choice, setChoice] = useState(0),
     [focusId, focus] = useState<string | null>(null)
@@ -154,8 +166,7 @@ export default function Page() {
     ),
     [quota, setQuota] = useState<Quota[] | null>(null),
     [quotaError, setQuotaError] = useState('')
-  const [appId, setAppId] = useState(''),
-    [appKey, setAppKey] = useState('')
+  const [savedAppId, setSavedAppId] = useState(''), [callbackUrl, setCallbackUrl] = useState('')
   const [busy, setBusy] = useState(''),
     [progress, setProgress] = useState(''),
     [error, setError] = useState(''),
@@ -209,10 +220,17 @@ export default function Page() {
   const members = useMemo(() => region ? membersOf(region) : [], [region, membersOf])
   const selectedId = active?.id ?? single?.id ?? region
   const selectedIndex = list.findIndex((i) => i.id === active?.id)
-  const winner = active?.verdicts?.[choice]?.winner || null
+  const winner = active && practicalConflict(active) ? active.verdicts?.[choice]?.winner : null
   const personal =
     graph?.sources.filter((s) => s.origin === 'personal').length ?? 0
-  const adopted = graph?.insights.filter((i) => i.adopted).length ?? 0
+  const available = useMemo(() => [...visibleSources.values()], [visibleSources])
+  const markerRows = pane === 'chat' ? chat.markers : []
+  const litIds = pane === 'chat' ? chat.highlight?.nodeIds ?? [] : located ? [located] : []
+  const lit = litIds.flatMap(id => {
+    const site = layout.byId.get(id)
+    return site ? [{id, domain: site.domain ?? '', cluster: site.cluster?.id ?? ''}] : []
+  })
+  const highlight = lit.length ? highlightFor(lit, pane === 'chat' ? chat.highlight?.focusedId : located) : null
   const regionName = selectedHub?.label ?? region
   const averageSavedYears = useMemo(() => {
     const now = Date.now() / 1000
@@ -250,12 +268,16 @@ export default function Page() {
   }, [searchOpen, user, suggestions])
 
   const selectInsight = useCallback((i: Insight, revealPanel = false) => {
+    setPane('insights')
+    setLocated(null)
     select({ kind: 'insight', id: i.id })
     setChoice(i.choice ?? 0)
     focus(i.id)
     scrollPanelToTop(panel.current, revealPanel)
   }, [])
   const showOverview = useCallback((revealPanel = false) => {
+    setPane('insights')
+    setLocated(null)
     select(null)
     focus(null)
     reset((n) => n + 1)
@@ -265,9 +287,9 @@ export default function Page() {
     (g: Graph) => {
       setGraph(g)
       setLens('all')
-      setTimeline(false)
+      setTimeline(true)
       setPersonalOnly(false)
-      setYear(currentYear)
+      setYear(null)
       showOverview()
     },
     [showOverview],
@@ -292,12 +314,14 @@ export default function Page() {
 
   const restore = useCallback(
     async (id: number) => {
-      const state = await api<{ user: User | null; oauthConfigured: boolean }>(
+      const state = await api<{ user: User | null; oauthConfigured: boolean; savedAppId?: string; callbackUrl?: string }>(
         '/api/session',
       )
       if (epoch.current !== id) return
       setUser(state.user)
       setConfigured(state.oauthConfigured)
+      setSavedAppId(state.savedAppId ?? '')
+      setCallbackUrl(state.callbackUrl ?? '')
       setReady(true)
       if (state.user) {
         const { graph: g } = await api<{ graph: Graph | null }>('/api/graph')
@@ -351,10 +375,6 @@ export default function Page() {
     const t = window.setTimeout(() => setNotice(''), 4500)
     return () => clearTimeout(t)
   }, [notice])
-  useEffect(() => {
-    if (dialog !== 'oauth') setAppKey('')
-  }, [dialog])
-
   async function run(task: string, fn: () => Promise<void>) {
     if (running.current) return
     running.current = true
@@ -373,6 +393,10 @@ export default function Page() {
   function host() {
     void run('host', async () => {
       await api('/api/auth/host', {})
+      chat.reset()
+      setSupplements([])
+      setPane('insights')
+      setLocated(null)
       setGraph(null)
       select(null)
       focus(null)
@@ -381,14 +405,11 @@ export default function Page() {
       await restore(++epoch.current)
     })
   }
-  function login(e: FormEvent) {
-    e.preventDefault()
+  function login(appId?: string, appKey?: string) {
     void run('oauth', async () => {
       const { url } = await api<{ url: string }>('/api/auth/zhihu/start', {
-        appId: appId.trim() || undefined,
-        appKey: appKey.trim() || undefined,
+        appId, appKey,
       })
-      setAppKey('')
       window.location.assign(url)
     })
   }
@@ -396,6 +417,10 @@ export default function Page() {
     void run('logout', async () => {
       await api('/api/auth/logout', {})
       epoch.current++
+      chat.reset()
+      setSupplements([])
+      setPane('insights')
+      setLocated(null)
       setGraph(null)
       setUser(null)
       setSuggestions(null)
@@ -410,6 +435,8 @@ export default function Page() {
   }
   function sync() {
     setDialog(null)
+    chat.reset()
+    setSupplements([])
     void run('build', () => build(epoch.current))
   }
   function showQuota() {
@@ -423,7 +450,7 @@ export default function Page() {
   }
   function detect(
     question: string,
-    mode: 'live' | 'challenge' | 'collision' = 'live',
+    mode: 'live' | 'challenge' = 'live',
     sourceIds?: string[],
   ) {
     const q = question.trim()
@@ -448,23 +475,13 @@ export default function Page() {
             setLens('all')
             selectInsight(event.insight)
             setQuery(q)
+            if (personalOnly) chat.switchScope('personal', 'all')
             setPersonalOnly(false)
-            setTimeline(false)
+            setYear(null)
             setDialog(null)
           }
         },
       )
-    })
-  }
-  function onAdopt() {
-    if (!active) return
-    void run('adopt', async () => {
-      const { graph: g } = await api<{ graph: Graph }>('/api/adopt', {
-        id: active.id,
-        choice,
-      })
-      setGraph(g)
-      setNotice('已记录你的判断偏好')
     })
   }
   function changeLens(l: Lens) {
@@ -481,6 +498,8 @@ export default function Page() {
       )
   }
   function onSelect(id: string, kind: Selection['kind'], revealPanel = false, level?: 1 | 2) {
+    setPane('insights')
+    setLocated(null)
     if (kind === 'insight') {
       const i = graph?.insights.find((x) => x.id === id)
       if (i) {
@@ -493,27 +512,42 @@ export default function Page() {
       scrollPanelToTop(panel.current, revealPanel)
     }
   }
-  function collide(a: string, b: string) {
-    const pair = [a, b]
-      .map(
-        (k) =>
-          membersOf(k)
-            .sort((x, y) => (y.votes ?? 0) - (x.votes ?? 0))[0],
-      )
-      .filter((s): s is Source => Boolean(s))
-    if (pair.length === 2)
-      detect(
-        `「${layout.byId.get(a)?.label ?? a}」与「${layout.byId.get(b)?.label ?? b}」的经验在什么条件下可以互相验证？`,
-        'collision',
-        pair.map((s) => s.id),
-      )
+  function openChat() {
+    setPane('chat')
+    setYear(null)
+    setLocated(null)
+    setLens('all')
   }
-
-  const busyLabel = ['live', 'challenge', 'collision'].includes(busy)
-    ? progress
-    : busy === 'adopt'
-      ? '正在保存判断…'
-      : ''
+  function askCollection(q: string) {
+    if (!graph) return
+    openChat()
+    void chat.askQuestion(graph, q, personalOnly ? 'personal' : 'all', selectedId ?? undefined, additions => {
+      setSupplements(existing => {
+        const known = new Set(graph.sources.map(s => s.id))
+        for (const s of existing) known.add(s.id)
+        return [...existing, ...additions.filter(s => !known.has(s.id))]
+      })
+    })
+  }
+  function locatePost(id: string) {
+    setLens('all')
+    setLocated(id)
+    focus(id)
+    bumpLocate(k => k + 1)
+  }
+  function toggleScope() {
+    chat.switchScope(personalOnly ? 'personal' : 'all', personalOnly ? 'all' : 'personal')
+    setPersonalOnly(!personalOnly)
+    if (pane !== 'chat') showOverview()
+  }
+  function changeYear(next: number | null) {
+    setYear(next)
+    setLocated(null)
+    if (pane !== 'year' || next === null) setPane('insights')
+    select(null)
+    focus(null)
+  }
+  const busyLabel = ['live', 'challenge'].includes(busy) ? progress : ''
   const warning = graph?.warnings?.length ?? 0
   const total = graph?.sources.length ?? 0
   return (
@@ -522,7 +556,7 @@ export default function Page() {
         <div className="brand">
           <Mark />
           <span>知屿</span>
-          <small>知识脑图</small>
+          <small>知乎直答 · 知识脑图</small>
         </div>
         <div
           className="search-wrap"
@@ -548,22 +582,18 @@ export default function Page() {
               onFocus={() => setSearchOpen(true)}
               onChange={(e) => setQuery(e.target.value)}
             />
-            {query ? (
-              <button type="submit" disabled={!!busy} aria-label="查找相关回答">
-                <Icon name="arrow" />
-              </button>
-            ) : (
-              <kbd>Ctrl K</kbd>
-            )}
+            <button type="submit" className="search-submit" disabled={!!busy || !query.trim()}>
+              推演
+            </button>
           </form>
           {searchOpen && (
             <div className="search-pop">
               <strong>
-                知乎热榜与推荐问题
+                知乎热议与延伸问题
                 {user && suggestionStatus ? ' · ' + suggestionStatus : ''}
               </strong>
               {prompts.length ? (
-                prompts.map((p) => (
+                prompts.slice(0, 4).map((p, index) => (
                   <button
                     key={p}
                     onClick={() => {
@@ -571,6 +601,7 @@ export default function Page() {
                       detect(p)
                     }}
                   >
+                    <span className="search-rank">{index + 1}</span>
                     <span>{p}</span>
                     <Icon name="arrow" size={14} />
                   </button>
@@ -615,12 +646,12 @@ export default function Page() {
       <div className="workspace">
         <section className="stage" aria-label="三维知识脑图">
           <div className="stage-heading">
-            <h1>知识脑图</h1>
+            <h1>个人知识脑图</h1>
             <span className="atlas-meta">
               {busy === 'build' ? (
                 '正在同步知乎收藏…'
               ) : graph ? (
-                <>共 <b>{total.toLocaleString('zh-CN')}</b> 篇 · 我的收藏 {personal} · 知乎补充 {total - personal}</>
+                <>共 <b>{total.toLocaleString('zh-CN')}</b> 篇回答 · 我的收藏 {personal.toLocaleString('zh-CN')} · 知乎补充 {(total - personal).toLocaleString('zh-CN')}</>
               ) : (
                 '全脑解剖预览'
               )}
@@ -647,12 +678,18 @@ export default function Page() {
                 view={view}
                 resetKey={resetKey}
                 year={cutoff}
-                selectedId={selectedId}
-                winningId={winner}
+                citations={markerRows}
+                activeHighlight={highlight}
+                focusKey={pane === 'chat' ? chat.focusKey : locateKey}
+                selectedId={pane === 'chat' ? null : selectedId}
+                winningId={pane === 'chat' ? null : winner}
                 choice={choice}
-                focusId={selectedId ? focusId : null}
-                onSelect={(id, kind, level) => onSelect(id, kind, true, level)}
-                onCollide={collide}
+                focusId={highlight?.focusedId ?? (pane !== 'chat' && selectedId ? focusId : null)}
+                onSelect={(id, kind, level) => {
+                  const turn = pane === 'chat' && chat.turns.find(t => t.key === chat.turnKey)
+                  if (turn && turn.result?.citations.some(c => c.id === id)) chat.activate(turn, id, true)
+                  else onSelect(id, kind, true, level)
+                }}
               />
             </div>
             {busy === 'build' && (
@@ -722,52 +759,36 @@ export default function Page() {
                   <button
                     className={'time-btn' + (personalOnly ? ' on' : '')}
                     aria-pressed={personalOnly}
-                    onClick={() => {
-                      setPersonalOnly(!personalOnly)
-                      showOverview()
-                    }}
+                    onClick={toggleScope}
                   >
                     仅看收藏
                   </button>
                   <button
                     className={'time-btn' + (timeline ? ' on' : '')}
                     aria-expanded={timeline}
-                    onClick={() => setTimeline(!timeline)}
+                    onClick={() => { setTimeline(!timeline); if (timeline && year !== null) changeYear(null) }}
                   >
                     <Icon name="history" size={15} />
-                    时间轴
+                    收藏时间轴
                   </button>
                 </div>
               )}
             </div>
             {graph && timeline && (
-              <div className="time-track">
-                <label htmlFor="year">2015</label>
-                <input
-                  id="year"
-                  aria-label="显示截至哪一年的回答"
-                  type="range"
-                  min={2015}
-                  max={currentYear}
-                  value={year}
-                  onChange={(e) => {
-                    setYear(Number(e.target.value))
-                    if (selection) showOverview()
-                  }}
-                />
-                <output htmlFor="year">截至 {year} 年 · {visibleSources.size} 篇</output>
-              </div>
+              <TimelineBar sources={graph.sources} year={year} onYear={changeYear}
+                onOpen={() => { setPane('year'); select(null); setLocated(null); scrollPanelToTop(panel.current, true) }} />
             )}
           </div>
         </section>
 
         <aside className="chamber">
           <div className="chamber-head">
-            <span>
-              <Icon name="scan" size={18} />
-              {single ? '原帖详情' : region ? '脑区概览' : '洞察与对照'}
-            </span>
-            {active && (
+            <div className="pane-tabs" role="group" aria-label="右侧工作区">
+              <button aria-pressed={pane !== 'chat'} onClick={() => { setPane('insights'); chat.clear() }}>洞察对照</button>
+              <button aria-pressed={pane === 'chat'} disabled={!graph} onClick={openChat}>收藏问答</button>
+            </div>
+            {pane === 'chat' && highlight && <button className="link-control" onClick={chat.clear}>清除高亮</button>}
+            {pane === 'insights' && active && (
               <div className="cruise">
                 <button
                   disabled={list.length < 2}
@@ -809,7 +830,7 @@ export default function Page() {
                 </button>
               </div>
             )}
-            {(active || single || region) && (
+            {pane === 'insights' && (active || single || region) && (
               <button className="overview-back" onClick={() => showOverview(true)}>
                 <Icon name="left" size={14} /> 返回洞察列表
               </button>
@@ -838,12 +859,20 @@ export default function Page() {
                   </button>
                 )}
               </div>
+            ) : pane === 'chat' ? (
+              <CopilotChat chat={chat} sources={graph.sources} context={active?.title ?? single?.title}
+                personalOnly={personalOnly} onScope={toggleScope}
+                onAsk={askCollection}
+                onFocus={(turn, id, scroll) => chat.activate(turn, id, scroll)}
+                onPreview={q => chat.preview(graph, q, personalOnly, selectedId ?? undefined)} />
+            ) : pane === 'year' && year !== null ? (
+              <YearPanel year={year} sources={graph.sources} domain={s => layout.byId.get(s.id)?.domain ?? s.cluster}
+                onSelect={id => onSelect(id, 'node')} />
             ) : active ? (
               <>
                 <div className={'module-kicker ' + active.kind}>
                   <span className="small-dash" />
                   {kinds[active.kind]}
-                  {active.adopted && <span className="adopt-tag">已校准</span>}
                 </div>
                 <InsightPanel
                   key={active.id}
@@ -852,18 +881,22 @@ export default function Page() {
                   locusOf={(id) => layout.byId.get(id)?.locus}
                   choice={choice}
                   setChoice={setChoice}
-                  onLocate={focus}
-                  onAdopt={onAdopt}
+                  sources={available}
+                  onOpen={id => onSelect(id, 'node')}
+                  onLocate={locatePost}
+                  onAsk={() => askCollection('结合我的收藏，关于「' + active.title + '」，双方的依据和适用边界是什么？')}
                   onChallenge={() =>
                     detect(active.title, 'challenge', active.sources)
                   }
-                  onNext={() => cruise(1)}
+                  asking={chat.pending}
                   busy={!!busy}
-                  count={list.length}
                 />
               </>
             ) : single ? (
               <SourcePanel
+                sources={available}
+                onOpen={id => onSelect(id, 'node')}
+                onLocate={locatePost}
                 source={single}
                 domain={domainOf(layout.byId.get(single.id)?.domain)}
                 onProbe={() => detect(single.title, 'live', [single.id])}
@@ -955,17 +988,11 @@ export default function Page() {
       <footer className="statusbar">
         <div>
           <i className={'status-light ' + (graph ? 'online' : '')} />
-          {graph ? '知乎图谱已就绪' : user ? '知乎已连接' : '知乎尚未连接'}
-          <span className="footer-div" />{' '}
-          <span className="desktop-inline">
-            拖动旋转 · 滚轮缩放{graph ? ' · Shift + 点选两个话题进行对照' : ''}
-          </span>
+          <span>拖动旋转 · 滚轮缩放 · 点击星点或脑区查看原帖</span>
         </div>
         <div>
           {graph ? (
             <>
-              <span>已校准 {adopted} 处</span>
-              <span className="footer-div" />
               <span>
                 {new Date(graph.builtAt).toLocaleString('zh-CN', {
                   month: '2-digit',
@@ -1011,37 +1038,8 @@ export default function Page() {
               <p>
                 使用应用凭证前往知乎授权，连接后即可查看你的收藏脑图。
               </p>
-              <form className="oauth-form" onSubmit={login}>
-                <label>
-                  App ID
-                  <input
-                    autoComplete="off"
-                    value={appId}
-                    onChange={(e) => setAppId(e.target.value)}
-                    placeholder={configured ? '已配置，可覆盖' : '输入应用 ID'}
-                    required={!configured || !!appKey}
-                  />
-                </label>
-                <label>
-                  App Key
-                  <input
-                    type="password"
-                    autoComplete="off"
-                    value={appKey}
-                    onChange={(e) => setAppKey(e.target.value)}
-                    placeholder={configured ? '已配置，可覆盖' : '输入应用密钥'}
-                    required={!configured || !!appId}
-                  />
-                </label>
-                {error && (
-                  <p className="inline-error" role="alert">
-                    {error}
-                  </p>
-                )}
-                <button className="btn blue" disabled={!!busy} type="submit">
-                  前往知乎授权 <Icon name="external" />
-                </button>
-              </form>
+              <OAuthForm key={savedAppId} configured={configured} savedAppId={savedAppId} callbackUrl={callbackUrl} busy={!!busy} login={login} />
+              {error && <p className="inline-error" role="alert">{error}</p>}
               <div className="drawer-section">
                 <h3>体验绑定账号</h3>
                 <p>使用服务端已绑定的知乎账号，读取该账号的真实收藏与关注。</p>
@@ -1133,8 +1131,6 @@ export default function Page() {
                       <dd>{new Date(graph.builtAt).toLocaleString('zh-CN')}</dd>
                       <dt>真实原帖</dt>
                       <dd>{total} 篇</dd>
-                      <dt>已校准判断</dt>
-                      <dd>{adopted} 处</dd>
                     </dl>
                     {graph.provenance.map((p, k) => (
                       <div key={k} className="trace-line">

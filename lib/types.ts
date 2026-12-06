@@ -67,3 +67,27 @@ export interface BrainHighlight {
   clusters: string[]
   focusedId?: string | null
 }
+
+export interface Citation {
+  rank: number
+  id: string
+  title: string
+  url: string
+  origin: Source['origin']
+  domain: string
+  cluster: string
+  quote: string
+  stance: string
+}
+export interface ChatAnswer {
+  answer: string
+  citations: Citation[]
+  keyTakeaways: string[]
+  followUps: string[]
+}
+export interface ChatTurn {
+  key: number
+  question: string
+  result?: ChatAnswer
+  error?: string
+}

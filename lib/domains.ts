@@ -12,7 +12,7 @@ export interface Domain {
 export const brainstemDomain = {
   region: '经验与观察',
   name: '日常与生活经验',
-  color: '#0D8A9E',
+  color: '#2563A6',
   side: 'right',
   locus: 'brainstem',
   u: 0,
@@ -21,7 +21,7 @@ export const brainstemDomain = {
 export const cerebellumDomain = {
   region: '实操与技艺',
   name: '实操与方法沉淀',
-  color: '#177E5B',
+  color: '#2C7A7B',
   side: 'left',
   locus: 'cerebellum',
   u: -0.35,
@@ -32,7 +32,7 @@ export const domains: readonly Domain[] = [
   {
     region: '模型与学习',
     name: 'AI 与大模型',
-    color: '#2563EB',
+    color: '#1772F6',
     side: 'left',
     u: 0.54,
     v: 0.32,
@@ -56,7 +56,7 @@ export const domains: readonly Domain[] = [
   {
     region: '自然与实验',
     name: '自然科学与医学',
-    color: '#1F7A63',
+    color: '#1E7E62',
     side: 'left',
     u: -0.51,
     v: 0.7,
@@ -64,7 +64,7 @@ export const domains: readonly Domain[] = [
   {
     region: '市场与资本',
     name: '金融与投资',
-    color: '#B46924',
+    color: '#B86B1F',
     side: 'right',
     u: 0.64,
     v: 0.55,
@@ -72,7 +72,7 @@ export const domains: readonly Domain[] = [
   {
     region: '劳动与组织',
     name: '职场与求职',
-    color: '#C2593F',
+    color: '#C4563A',
     side: 'right',
     u: 0.12,
     v: 0.24,
@@ -80,7 +80,7 @@ export const domains: readonly Domain[] = [
   {
     region: '教育与流动',
     name: '教育与成长',
-    color: '#6D5CAE',
+    color: '#6B5AED',
     side: 'right',
     u: -0.54,
     v: 0.28,
@@ -88,7 +88,7 @@ export const domains: readonly Domain[] = [
   {
     region: '历史与制度',
     name: '历史、法律与社会',
-    color: '#9E4B6C',
+    color: '#9B4D73',
     side: 'right',
     u: -0.57,
     v: 0.72,
@@ -96,7 +96,7 @@ export const domains: readonly Domain[] = [
   {
     region: '心理与选择',
     name: '心理、关系与生活',
-    color: '#C44D5E',
+    color: '#C2485C',
     side: 'right',
     u: 0.08,
     v: 0.76,

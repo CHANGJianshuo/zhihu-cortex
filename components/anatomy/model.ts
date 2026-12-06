@@ -187,50 +187,45 @@ function posteriorSegments() {
 }
 let posterior: ReturnType<typeof posteriorSegments> | undefined
 
+const posteriorGrid = new Int16Array(unpack(data.posteriorGrid.positions))
+
+// Bilinear interpolation of the registered left, right and stem surfaces in the bake.
+function posteriorPoint(part: number, latitude: number, longitude: number): Vec {
+  const { rows, columns } = data.posteriorGrid
+  const row = Math.max(0, Math.min(1, latitude)) * (rows - 1)
+  const col = (longitude - Math.floor(longitude)) * columns
+  const i = Math.min(Math.floor(row), rows - 2)
+  const j = Math.floor(col)
+  const t = col - j
+  const start = ((part * rows + i) * columns + j) * 3
+  const next = start + (((j + 1) % columns) - j) * 3
+  const stride = columns * 3
+  const result: Vec = [0, 0, 0]
+  for (let k = 0; k < 3; k++) {
+    const a = posteriorGrid[start + k] * (1 - t) + posteriorGrid[next + k] * t
+    const b = posteriorGrid[start + stride + k] * (1 - t) + posteriorGrid[next + stride + k] * t
+    result[k] = (a + (b - a) * (row - i)) / 16384
+  }
+  return result
+}
+
 export function placeOnBrainstem(u: number, v: number, depth = 1) {
-  const t = Math.max(0, Math.min(1, (1 - u) / 2))
-  const y = -0.24 - 0.88 * t,
-    x = -0.045 * t,
-    z = -0.22 - 0.38 * t
-  const angle = (v - 0.5) * 2 * Math.PI
-  const radius = 0.12 + 0.11 * Math.sin(Math.PI * t)
-  const target: Vec = [
-    x + radius * Math.sin(angle),
-    y,
-    z + radius * Math.cos(angle),
-  ]
-  const hit = settle(
-    target,
-    (posterior ??= posteriorSegments()).stem,
-    Infinity,
-    0.78,
-  )
-  hit.p[0] = x + (hit.p[0] - x) * depth
-  hit.p[2] = z + (hit.p[2] - z) * depth
+  const row = (1 - u) / 2
+  const target = posteriorPoint(2, row, v)
+  const opposite = posteriorPoint(2, row, v + 0.5)
+  const hit = settle(target, (posterior ??= posteriorSegments()).stem, Infinity, 0.78)
+  for (const k of [0, 2]) {
+    const center = (target[k] + opposite[k]) / 2
+    hit.p[k] = center + (hit.p[k] - center) * depth
+  }
   return hit
 }
 
-export function placeOnCerebellum(
-  u: number,
-  v: number,
-  side: number,
-  depth = 1,
-) {
-  const lat = (Math.max(-1, Math.min(1, u)) * Math.PI) / 2
-  const angle = v * 2 * Math.PI
-  const center: Vec = [side * 0.46, -0.56, -0.81]
-  const target: Vec = [
-    center[0] + side * 0.37 * Math.cos(lat) * Math.cos(angle),
-    center[1] + 0.38 * Math.sin(lat),
-    center[2] + 0.46 * Math.cos(lat) * Math.sin(angle),
-  ]
+export function placeOnCerebellum(u: number, v: number, side: number, depth = 1) {
+  const center: Vec = [side * 0.42, -0.56, -0.78]
+  const target = posteriorPoint(side < 0 ? 0 : 1, (u + 1) / 2, 0.75 - v)
   const index = (posterior ??= posteriorSegments())
-  const hit = settle(
-    target,
-    side < 0 ? index.left : index.right,
-    Infinity,
-    0.78,
-  )
+  const hit = settle(target, side < 0 ? index.left : index.right, Infinity, 0.78)
   for (let i = 0; i < 3; i++)
     hit.p[i] = center[i] + (hit.p[i] - center[i]) * depth
   return hit

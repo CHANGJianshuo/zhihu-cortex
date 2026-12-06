@@ -1,4 +1,7 @@
 import { NextRequest, NextResponse } from 'next/server'
+import path from 'node:path'
+import { cacheRoot, readCache, writeCache } from '@/lib/zhihu'
+import { ask } from '@/lib/copilot'
 import { randomBytes } from 'node:crypto'
 import {
   session,
@@ -7,6 +10,7 @@ import {
   setSession,
   matchesState,
   redirectUri,
+  requestOrigin,
   validOrigin,
   json,
 } from '@/lib/server/session'
@@ -22,22 +26,54 @@ function reason(e: unknown) {
     ? e.message.replace(/Bearer\s+\S+/gi, 'Bearer [redacted]').slice(0, 400)
     : '知乎请求未完成'
 }
-const oauthConfigured = () =>
-  Boolean(process.env.ZHIHU_OAUTH_APP_ID && process.env.ZHIHU_OAUTH_APP_KEY)
+type Credentials = { appId: string; appKey: string }
+const configFile = path.join(cacheRoot, 'oauth-config.json')
+async function credentials(): Promise<Credentials> {
+  const saved = await readCache<Credentials>(configFile)
+  if (saved?.appId && saved.appKey) return saved
+  return { appId: process.env.ZHIHU_OAUTH_APP_ID?.trim() || '', appKey: process.env.ZHIHU_OAUTH_APP_KEY?.trim() || '' }
+}
+
+function providerError(stage: string, status: number, detail: unknown, secrets: string[]) {
+  let message = typeof detail === 'string' ? detail : ''
+  for (const secret of secrets.filter(Boolean)) message = message.replaceAll(secret, '[已隐藏]')
+  message = message.replace(/(?:bearer\s+|(?:app_key|access_token|refresh_token|code|state)["']?\s*[:=]\s*["']?)[^\s&,"']+/gi, '[已隐藏]')
+    .replace(/<[^>]*>|[\x00-\x1f]/g, ' ').trim().slice(0, 160)
+  return new Error(stage + '（HTTP ' + status + '）' + message)
+}
+
+async function oauthPayload(response: Response, stage: string, secrets: string[]) {
+  const raw = await response.text()
+  let parsed
+  try {
+    parsed = JSON.parse(raw.replace(/("uid"\s*:\s*)(\d+)(?=[,}\s])/g, '$1"$2"'))
+  } catch {
+    throw providerError(stage, response.status, response.ok ? '知乎返回无效响应' : raw, secrets)
+  }
+  const data = parsed?.data ?? parsed
+  if (!response.ok || parsed?.error || data?.error || (parsed?.code && Number(parsed.code) !== 0)) {
+    const detail = data?.error_description ?? data?.error?.message ?? data?.message ??
+      parsed?.error_description ?? parsed?.message ?? data?.error
+    throw providerError(stage, response.status, detail, secrets)
+  }
+  return data
+}
 
 async function callback(req: NextRequest) {
   const grant = getGrant(req)
   const query = req.nextUrl.searchParams
-  const res = NextResponse.redirect(new URL('/', redirectUri()))
-  setGrant(res, null)
+  const home = new URL('/', grant?.redirectUri || requestOrigin(req))
+  const res = NextResponse.redirect(home)
+  setGrant(res, null, req)
   try {
     const code = query.get('authorization_code') || query.get('code')
-    if (!grant || !code || !matchesState(query.get('state') || '', grant.state))
+    if (!grant || !code || (query.has('state') && !matchesState(query.get('state')!, grant.state)))
       throw new Error('授权状态无效或已过期，请重新登录')
     const exchange = await fetch('https://openapi.zhihu.com/access_token', {
       method: 'POST',
       cache: 'no-store',
       signal: AbortSignal.timeout(25000),
+      headers: { 'Content-Type': 'application/x-www-form-urlencoded' },
       body: new URLSearchParams({
         app_id: grant.appId,
         app_key: grant.appKey,
@@ -46,8 +82,8 @@ async function callback(req: NextRequest) {
         code,
       }),
     })
-    if (!exchange.ok) throw new Error('知乎授权码兑换失败')
-    const { access_token, expires_in } = await exchange.json()
+    const secrets = [grant.appKey, code, grant.state]
+    const { access_token, expires_in } = await oauthPayload(exchange, '知乎授权码兑换失败', secrets) ?? {}
     if (typeof access_token !== 'string' || !access_token)
       throw new Error('知乎未返回访问令牌')
     const profile = await fetch('https://openapi.zhihu.com/user', {
@@ -55,11 +91,8 @@ async function callback(req: NextRequest) {
       cache: 'no-store',
       signal: AbortSignal.timeout(25000),
     })
-    if (!profile.ok) throw new Error('读取知乎身份失败')
-    const user = JSON.parse(
-      (await profile.text()).replace(/"uid"\s*:\s*(\d+)/g, '"uid":"$1"'),
-    )
-    if (!/^\d+$/.test(user.uid) || typeof user.fullname !== 'string')
+    const user = await oauthPayload(profile, '读取知乎身份失败', [...secrets, access_token])
+    if (typeof user?.uid !== 'string' || !/^\d+$/.test(user.uid) || typeof user.fullname !== 'string')
       throw new Error('知乎返回的身份字段不完整')
     setSession(
       res,
@@ -73,10 +106,11 @@ async function callback(req: NextRequest) {
         },
         token: access_token,
       },
+      req,
       Math.min(Number(expires_in) || 86400, 604800),
     )
   } catch (e) {
-    const location = new URL('/', redirectUri())
+    const location = new URL(home)
     location.searchParams.set('authError', reason(e))
     res.headers.set('location', location.href)
   }
@@ -89,8 +123,10 @@ export async function GET(req: NextRequest, { params }: Context) {
   try {
     if (route === 'auth/zhihu/callback') return await callback(req)
     const s = session(req)
-    if (route === 'session')
-      return json({ user: s?.user || null, oauthConfigured: oauthConfigured() })
+    if (route === 'session') {
+      const { appId, appKey } = await credentials()
+      return json({ user: s?.user || null, oauthConfigured: Boolean(appId && appKey), savedAppId: appId || undefined, callbackUrl: redirectUri(req) })
+    }
     if (!s) return json({ error: '请先连接知乎账号' }, 401)
     if (route === 'graph') return json({ graph: await readGraph(s.user.uid) })
     if (route === 'quota') return json({ items: await quota(s.token) })
@@ -143,29 +179,32 @@ export async function POST(req: NextRequest, { params }: Context) {
         return json({ error: '服务端未配置知乎访问密钥' }, 503)
       const user = { uid: 'host', name: '绑定知乎账号', mode: 'host' as const }
       const res = json({ user })
-      setSession(res, { user })
-      setGrant(res, null)
+      setSession(res, { user }, req)
+      setGrant(res, null, req)
       return res
     }
     if (route === 'auth/logout') {
       const res = json({ user: null })
-      setSession(res, null)
-      setGrant(res, null)
+      setSession(res, null, req)
+      setGrant(res, null, req)
       return res
     }
     const body = req.headers.get('content-type')?.includes('application/json')
       ? await req.json()
       : {}
     if (route === 'auth/zhihu/start') {
-      const appId = field(body.appId, 256) || process.env.ZHIHU_OAUTH_APP_ID
-      const appKey = field(body.appKey, 512) || process.env.ZHIHU_OAUTH_APP_KEY
-      if (!appId || !appKey)
-        return json({ error: '请输入赛事下发的 App ID 和 App Key' }, 400)
+      const submitted = { appId: field(body.appId, 256), appKey: field(body.appKey, 512) }
+      const editing = Boolean(submitted.appId || submitted.appKey)
+      if ((body.appId != null && (typeof body.appId !== 'string' || body.appId.length > 256)) ||
+          (body.appKey != null && (typeof body.appKey !== 'string' || body.appKey.length > 512)))
+        return json({ error: '应用凭证格式无效' }, 400)
+      const { appId, appKey } = editing ? submitted : await credentials()
+      if (!appId || !appKey) return json({ error: '请同时填写 App ID 和 App Key' }, 400)
       const grant = {
         state: randomBytes(32).toString('hex'),
         appId,
         appKey,
-        redirectUri: redirectUri(),
+        redirectUri: redirectUri(req),
       }
       const url = new URL('https://openapi.zhihu.com/authorize')
       url.search = new URLSearchParams({
@@ -175,11 +214,22 @@ export async function POST(req: NextRequest, { params }: Context) {
         state: grant.state,
       }).toString()
       const res = json({ url: url.href })
-      setGrant(res, grant)
+      setGrant(res, grant, req)
+      if (editing) await writeCache(configFile, { appId, appKey, updatedAt: new Date().toISOString() })
       return res
     }
     const s = session(req)
     if (!s) return json({ error: '请先连接知乎账号' }, 401)
+    if (route === 'ask') {
+      const question = field(body.question, 600)
+      if (!question) return json({ error: '请输入 1–600 字的问题' }, 400)
+      const history = (Array.isArray(body.history) ? body.history.slice(-4) : [])
+        .flatMap((turn: { question?: unknown; answer?: unknown } | null) => {
+          const q = field(turn?.question, 600), a = field(turn?.answer, 4000)
+          return q && a ? [{ question: q, answer: a }] : []
+        })
+      return json(await ask(s.user.uid, s.token, question, body.personalOnly === true || body.scope === 'personal', field(body.focusId, 256), history))
+    }
     if (route === 'build') {
       return eventStream(async (send) => {
         send({ message: '正在连接知乎收藏夹' })
@@ -191,7 +241,7 @@ export async function POST(req: NextRequest, { params }: Context) {
     }
     if (route === 'probe') {
       const question = field(body.question, 600)
-      if (!question || !['live', 'challenge', 'collision'].includes(body.mode))
+      if (!question || !['live', 'challenge'].includes(body.mode))
         return json({ error: '请输入 1–600 字的议题并选择有效模式' }, 400)
       const ids = Array.isArray(body.sourceIds)
         ? body.sourceIds

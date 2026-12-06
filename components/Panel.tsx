@@ -1,7 +1,9 @@
 'use client'
-import { useState } from 'react'
+import { useMemo, useState } from 'react'
 import type { Graph, Insight, Source } from '../lib/types'
 import type { Domain, Locus } from '../lib/domains'
+import { relatedPosts } from '../lib/recommendations'
+import { practicalConflict } from '../lib/insight-lens'
 import { Icon } from './Icon'
 
 export const kinds = {
@@ -39,20 +41,20 @@ function Evidence({
   return (
     <article className="evidence-card">
       <div className="evidence-kicker">
+        {role && <span className="evidence-role">{role}</span>}
         <span
           className="origin-pill"
           data-origin={source.origin}
         >
-          {source.origin === 'personal' ? '我的收藏' : '知乎补充'}
+          {source.origin === 'personal' ? '★ 我的收藏' : '知乎补充'}
         </span>
-        {role}
         {onLocate && (
           <button
             className="link-control locate"
             onClick={() => onLocate(source.id)}
             title="在脑图中定位原帖"
           >
-            <Icon name="cross" size={14} /> 定位
+            <Icon name="cross" size={14} /> 定位脑图
           </button>
         )}
       </div>
@@ -62,57 +64,37 @@ function Evidence({
         </a>
       </h4>
       <div className="author">
-        <Icon name="person" size={13} />
+        <span className="author-avatar" aria-hidden="true">{Array.from(source.author?.trim() || '佚')[0]}</span>
         <b>{source.author || '接口未返回署名'}</b>
-        {source.followed && <span>已关注</span>}
+        {source.followed && <span className="follow-tag">已关注</span>}
+        {(source.badge || source.headline || source.authority !== undefined) && (
+          <span className="evidence-meta">
+            {[source.badge, source.headline, source.authority !== undefined && '权威等级 ' + source.authority]
+              .filter(Boolean).join(' · ')}
+          </span>
+        )}
       </div>
-      {(source.badge || source.headline || source.authority !== undefined) && (
-        <p className="evidence-meta">
-          {[
-            source.badge,
-            source.headline,
-            source.authority !== undefined
-              ? '权威等级 ' + source.authority
-              : null,
-          ]
-            .filter(Boolean)
-            .join(' · ')}
-        </p>
-      )}
       {text && (
         <blockquote className={shorten && !more ? 'clamped' : undefined}>
           {text}
         </blockquote>
       )}
-      <div className="evidence-foot">
-        {[
-          source.votes !== undefined
-            ? `${source.votes.toLocaleString()} 赞同`
-            : null,
-          source.created ? '发布 ' + dateOf(source.created) : null,
-          source.edited ? '编辑 ' + dateOf(source.edited) : null,
-          source.saved ? '收藏 ' + dateOf(source.saved) : null,
-        ].map((item) => item && <span key={item}>{item}</span>)}
-      </div>
-      <div className="evidence-links">
-        <a
-          className="source-link"
-          href={source.url}
-          target="_blank"
-          rel="noreferrer"
-        >
-          阅读知乎原帖 <Icon name="external" size={12} />
-        </a>
-        {shorten && (
-          <button
-            className="link-control"
-            aria-expanded={more}
-            onClick={() => setMore(!more)}
-          >
-            {more ? '收起' : '展开摘录'}
-          </button>
+      {shorten && (
+        <button className="link-control" aria-expanded={more} onClick={() => setMore(!more)}>
+          {more ? '收起' : '展开摘录'}
+        </button>
+      )}
+      <footer className="evidence-foot">
+        {source.votes !== undefined && (
+          <span className="zh-vote">▲ 赞同 {source.votes.toLocaleString('zh-CN')}</span>
         )}
-      </div>
+        {source.created ? <span>发布于 {dateOf(source.created)}</span> : null}
+        {source.edited ? <span>编辑于 {dateOf(source.edited)}</span> : null}
+        {source.saved ? <span>收藏于 {dateOf(source.saved)}</span> : null}
+        <a className="source-link" href={source.url} target="_blank" rel="noreferrer">
+          去知乎看原帖 <Icon name="external" size={12} />
+        </a>
+      </footer>
     </article>
   )
 }
@@ -159,12 +141,12 @@ export function Intro({
             [
               'sliders',
               '按处境对照',
-              '面对相反建议，切换你的现实条件，查看哪条结论更适用。',
+              '面对相反建议，对照双方的前提，查看哪条结论更适用。',
             ],
             [
               'book',
               '核对时效与原文',
-              '对照答主背景、原文摘录与近 90 天讨论，沉淀可靠判断。',
+              '对照答主背景、原文摘录与近 90 天讨论，核实判断依据。',
             ],
           ] as const
         ).map(([icon, title, detail]) => (
@@ -183,18 +165,39 @@ export function Intro({
   )
 }
 
-type PanelProps = {
+interface RelatedProps {
+  sources: Source[]
+  onOpen: (id: string) => void
+  onLocate: (id: string) => void
+}
+function RelatedAnswers({ context, sources, onOpen, onLocate }: RelatedProps & { context: Insight | Source }) {
+  const related = useMemo(() => relatedPosts(context, sources, false), [context, sources])
+  if (!related.length) return null
+  return <section className="section-block related-answers">
+    <h3>更多相关回答（{related.length}）</h3>
+    {related.map(({ source, reason, tone }) => <article key={source.id} className="related-answer">
+      <span className={'related-reason ' + tone}>{reason}</span>
+      <h4><button onClick={() => onOpen(source.id)}>{source.title}</button></h4>
+      <small>{source.origin === 'personal' ? '★ 我的收藏' : '知乎补充参考'} · {source.author || '未署名'}
+        {source.votes !== undefined && ' · ▲ 赞同 ' + source.votes.toLocaleString('zh-CN')}</small>
+      <p>{source.text.slice(0, 180)}</p>
+      <footer><button onClick={() => onLocate(source.id)}>定位</button>
+        <a href={source.url} target="_blank" rel="noreferrer">原帖 ↗</a></footer>
+    </article>)}
+  </section>
+}
+
+type PanelProps = RelatedProps & {
   graph: Graph
   locusOf?: (id: string) => Locus | undefined
   insight: Insight
   choice: number
   setChoice: (i: number) => void
   onLocate: (id: string) => void
-  onAdopt: () => void
+  onAsk: () => void
   onChallenge: () => void
-  onNext: () => void
+  asking: boolean
   busy: boolean
-  count: number
 }
 export function InsightPanel({
   graph,
@@ -203,11 +206,12 @@ export function InsightPanel({
   choice,
   setChoice,
   onLocate,
-  onAdopt,
+  onAsk,
   onChallenge,
-  onNext,
+  sources,
+  onOpen,
+  asking,
   busy,
-  count,
 }: PanelProps) {
   const pair = i.sources.map((id) => graph.sources.find((s) => s.id === id))
   const locationOf = (s: Source) => {
@@ -216,9 +220,9 @@ export function InsightPanel({
     if (locus === 'cerebellum') return '小脑'
     return s.side === 'left' ? '左脑' : '右脑'
   }
-  const verdict = i.verdicts?.[choice]
+  const practical = practicalConflict(i)
+  const verdict = practical ? i.verdicts?.[choice] : undefined
   const winner = pair.find((s) => s?.id === verdict?.winner)
-  const acted = i.adopted && (i.choice ?? 0) === choice
   const isConflict = i.kind === 'conflict' || i.kind === 'live'
   return (
     <div className="insight-content">
@@ -232,11 +236,11 @@ export function InsightPanel({
           </div>
         </div>
       )}
-      {isConflict && i.variables && (
+      {isConflict && practical && i.variables && (
         <section className="section-block">
           <h3>
             <Icon name="sliders" />
-            切换你的现实条件
+            不同前提下的侧重参考
           </h3>
           {i.variables.map((v, idx) => (
             <fieldset className="variable" key={v.label}>
@@ -269,7 +273,7 @@ export function InsightPanel({
         <div aria-live="polite" className="verdict">
           <div className="blue-label">
             <Icon name="pulse" size={15} />
-            当前条件下更参考
+            知乎直答 · 当前条件下更参考
           </div>
           <h4>
             观点 {verdict.winner === i.sources[0] ? 'A' : 'B'}
@@ -301,7 +305,12 @@ export function InsightPanel({
           )}
         </section>
       )}
-      {(i.kind === 'bridge' || (!verdict && !i.rule)) && i.explanation && (
+      {isConflict && !practical && <section className="verdict">
+        <h4 className="blue-label">知乎直答 · 核心分歧焦点与各方前提</h4>
+        <p>{i.explanation}</p>{i.rule && <p>{i.rule}</p>}
+        {i.quotes.map((quote, k) => <p key={k}><strong>观点 {k ? 'B' : 'A'}</strong> · {quote}</p>)}
+      </section>}
+      {(i.kind === 'bridge' || (!isConflict && !verdict && !i.rule)) && i.explanation && (
         <div className="verdict">
           <div className="blue-label">
             <Icon name="link" />
@@ -356,29 +365,10 @@ export function InsightPanel({
         )}
       </section>
       <div className="panel-actions">
-        <button className="btn blue" disabled={busy || acted} onClick={onAdopt}>
-          <Icon name={acted ? 'check' : 'link'} />
-          {acted
-            ? '已校准'
-            : i.adopted || i.kind === 'detox'
-              ? '更新这条判断'
-              : '采纳当前判断'}
-        </button>
-        {acted && count > 1 && (
-          <button className="btn" onClick={onNext}>
-            查看下一条洞察
-            <Icon name="arrow" />
-          </button>
-        )}
-        <button
-          className="link-control challenge"
-          disabled={busy}
-          onClick={onChallenge}
-        >
-          <Icon name="history" />
-          结合近 90 天知乎新讨论复核
-        </button>
+        <button className="btn blue" disabled={busy || asking} onClick={onAsk}>结合我的收藏追问此话题</button>
+        <button className="btn" disabled={busy} onClick={onChallenge}>检索近 90 天知乎新讨论复核</button>
       </div>
+      <RelatedAnswers context={i} sources={sources} onOpen={onOpen} onLocate={onLocate} />
     </div>
   )
 }
@@ -388,19 +378,21 @@ export function SourcePanel({
   domain,
   onProbe,
   busy,
-}: {
+  sources, onOpen, onLocate,
+}: RelatedProps & {
   source: Source
   domain?: Domain
   onProbe: () => void
   busy: boolean
 }) {
+  const region = domain?.region ?? source.region
+  const hemisphere = (domain?.side ?? source.side) === 'left' ? '左半球' : '右半球'
+  const location = domain?.locus === 'brainstem' ? '脑干' : domain?.locus === 'cerebellum' ? '小脑' : hemisphere
+  const regionLabel = domain?.locus ? domain.name : region
   return (
     <div className="source-panel">
       <div className="module-kicker">
-        {domain?.locus === 'brainstem' || domain?.locus === 'cerebellum'
-          ? (domain.locus === 'brainstem' ? '脑干' : '小脑') + ' · ' + domain.name + ' / '
-          : (source.side === 'left' ? '左半球' : '右半球') + ' · ' +
-            (source.region && source.region !== source.cluster ? source.region + ' / ' : '')}
+        {location} · {regionLabel && regionLabel !== source.cluster ? regionLabel + ' / ' : ''}
         {source.cluster}
       </div>
       <Evidence source={source} full />
@@ -408,6 +400,7 @@ export function SourcePanel({
         <Icon name="pulse" />
         查找这篇回答的相关分歧与补充
       </button>
+      <RelatedAnswers context={source} sources={sources} onOpen={onOpen} onLocate={onLocate} />
     </div>
   )
 }

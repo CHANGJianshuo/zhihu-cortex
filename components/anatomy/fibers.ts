@@ -133,7 +133,6 @@ export class FiberDrawing {
     for (const [strand, count] of this.fibers.lengths.entries()) {
       let previous: Path2D | undefined
       const bank = this.fibers.banks[strand]
-      const posterior = start >= this.fibers.cerebralVertices
       const end = start + count,
         spacing = (bank ? 8 : 5) + (strand % 5)
       if (bank >= 4) {
@@ -173,14 +172,14 @@ export class FiberDrawing {
         continue
       }
       for (let i = start; i < end; i++) {
-        if ((compact || posterior) && band[i] === 0) {
+        if (compact && band[i] === 0) {
           previous = undefined
           continue
         }
         const level =
             bank === 2 && band[i] >= 3 ? Math.min(5, band[i] + 1) : band[i],
           domain = regions[i]
-        if (i > start && !(posterior && band[i - 1] === 0)) {
+        if (i > start && !(compact && band[i - 1] === 0)) {
           const path = paths[level][domain]
           if (previous !== path) path.moveTo(x[i - 1], y[i - 1])
           path.lineTo(x[i], y[i])
@@ -194,7 +193,7 @@ export class FiberDrawing {
           const r =
             (i === start && strand % 4 === 0
               ? 1.78
-              : (bank ? 0.84 : 1.04) + (strand % 3) * 0.16) * weight * (posterior ? 0.68 : 1)
+              : (bank ? 0.84 : 1.04) + (strand % 3) * 0.16) * weight
           const dot = dots[level][domain]
           dot.moveTo(x[i] + r, y[i])
           dot.arc(x[i], y[i], r, 0, TAU)

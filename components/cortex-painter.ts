@@ -30,7 +30,6 @@ interface VisibleState {
   winningId?: string | null
   focusId?: string | null
   hover?: Site | null
-  shiftId?: string | null
   time: number
   motion: boolean
   boost?: number
@@ -187,7 +186,7 @@ function prepareScene(layout: Layout, state: VisibleState) {
     const lensMatch = state.lens === 'all' || lensIds.has(site.id)
     const visible = inDomain && lensMatch
     const selected =
-      visible && (site.id === state.selectedId || site.id === state.shiftId)
+      visible && site.id === state.selectedId
     const rank = ranks.get(site.id)
     const lit =
       !highlight ||
@@ -393,18 +392,15 @@ export class CortexPainter {
     this.ctx.drawImage(sprite, x - size / 2, y - size / 2, size, size)
   }
 
-  pick(x: number, y: number, clusterOnly = false) {
-    if (!clusterOnly) {
-      for (const m of this.scene?.citations ?? [])
-        if (Math.hypot(x - m.badge.x, y - m.badge.y) <= 11) return m.site
-    }
+  pick(x: number, y: number) {
+    for (const m of this.scene?.citations ?? [])
+      if (Math.hypot(x - m.badge.x, y - m.badge.y) <= 11) return m.site
     let closest: Site | undefined,
       best = Infinity
     for (const m of this.scene?.sites ?? []) {
       if (
         !m.inDomain ||
-        (!m.visible && !m.accent && !m.cited) ||
-        (clusterOnly && m.site.kind !== 'cluster')
+        (!m.visible && !m.accent && !m.cited)
       )
         continue
       const dx = x - m.p.x,
@@ -418,7 +414,7 @@ export class CortexPainter {
       }
     }
     if (best > 0.25) {
-      const label = this.placedLabels.find(b => b.site && (!clusterOnly || b.site.kind === 'cluster') &&
+      const label = this.placedLabels.find(b => b.site &&
         x >= b.x + 3 && x <= b.right - 3 && y >= b.y + 2 && y <= b.bottom - 2)
       if (label) return label.site
     }
@@ -448,7 +444,6 @@ export class CortexPainter {
       state.selectedId,
       state.focusId,
       state.winningId,
-      state.shiftId,
       state.hover?.id,
     ].join('|')
     if (this.layout !== layout) {
@@ -500,22 +495,6 @@ export class CortexPainter {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.globalAlpha = 1
     ctx.clearRect(0, 0, w, h)
-    const ascendingTracts = layout.sites.length ? this.scene.projections : resting.projections
-    ctx.beginPath()
-    for (const tract of ascendingTracts) {
-      const live = 'fiber' in tract
-      if ((live ? tract.from.site.locus : tract.locus) !== 'brainstem') continue
-      const controls = live ? tract.fiber.controls : tract.controls
-      const a = live ? tract.from.p : T.project(controls[0])
-      const b = T.project(controls[1]), c = T.project(controls[2])
-      const d = live ? tract.to.p : T.project(controls[3])
-      ctx.moveTo(a.x, a.y)
-      ctx.bezierCurveTo(b.x, b.y, c.x, c.y, d.x, d.y)
-    }
-    ctx.strokeStyle = '#5B7894'
-    ctx.globalAlpha = 0.24
-    ctx.lineWidth = 2.2
-    ctx.stroke()
     if (!layout.sites.length) this.drawResting(T, state.view)
     this.drawFibers(T, this.scene, state.view)
     // Estimate the occupied screen area so zooming into a sparse patch restores its light.

@@ -90,6 +90,12 @@ def cortical_field(v, side):
     skin = gaussian_filter(radii, 1.05, mode=mode)
     banks = gaussian_filter(grey_closing(skin, size=(17, 17), mode=mode), 1.5, mode=mode)
     depth = gaussian_filter(np.maximum(0, banks - skin), 1, mode=mode)
+    location = (directions * (skin + 0.24 * depth)[..., None] * axes + center) * [side, 1, 1]
+    return surface_field(location, depth, directions * [side, 1, 1], side)
+
+
+def surface_field(location, depth, outward, side=1):
+    mode = ('nearest', 'wrap')
     grad_a = np.gradient(depth, axis=0)
     grad_b = (np.roll(depth, -1, axis=1) - np.roll(depth, 1, axis=1)) / 2
     tensor_x = gaussian_filter(grad_b**2 - grad_a**2, 3.1, mode=mode)
@@ -97,12 +103,11 @@ def cortical_field(v, side):
     # Interpolate doubled angles: either direction on the same fiber is equivalent.
     angle = 0.5 * np.arctan2(tensor_y, tensor_x)
     direction = np.stack((np.cos(angle), np.sin(angle)), axis=-1)
-    location = (directions * (skin + 0.24 * depth)[..., None] * axes + center) * [side, 1, 1]
     tangent_a = np.gradient(location, axis=0)
     tangent_b = (np.roll(location, -1, axis=1) - np.roll(location, 1, axis=1)) / 2
     cross = np.cross(tangent_a, tangent_b) * side
     normals = unit(gaussian_filter(cross, sigma=(1.3, 1.3, 0), mode=('nearest', 'wrap', 'nearest')))
-    normal_sign = np.sign((normals * directions * [side, 1, 1]).sum(-1, keepdims=True))
+    normal_sign = np.sign((normals * outward).sum(-1, keepdims=True))
     normals *= normal_sign
     area = np.linalg.norm(cross, axis=-1)
     return location, normals, direction, depth, tangent_a, tangent_b, area
@@ -124,11 +129,11 @@ def interpolate(grid, coords):
             ta * ((1-tb)*grid[a+1, b] + tb*grid[a+1, c]))
 
 
-def bank_strands(pos, normals, depth, rng):
+def bank_strands(pos, normals, depth, rng, visible):
     """Short, neighboring strands along the measured banks leave open channels in the folds."""
     result = []
     field = gaussian_filter(depth, 1.25, mode=('nearest', 'wrap'))
-    mask = np.ones_like(field, dtype=bool)
+    mask = visible.copy()
     mask[:3] = mask[-3:] = False
     for level, height in enumerate((0.039, 0.064, 0.089), 1):
         for trace in find_contours(field, height, mask=mask):
@@ -178,12 +183,18 @@ def shaded_edges(v, normals, shadow, edges, weight, count, rng):
 
 def cortical_paths(v, faces, side):
     field = cortical_field(v, side)
+    rng = np.random.default_rng(19377 + side)
+    paths, normals, banks = streamline_paths(field, rng, np.ones(field[3].shape, bool))
+    small, local_normals, tones = pial_edges(v, faces, side, field, rng)
+    return paths + small, normals + local_normals, banks + tones
+
+
+def streamline_paths(field, rng, visible, spacing=0.058, depth_spacing=0.32):
     pos, normal, flow, depth, axis_a, axis_b, area = field
     rows, cols = depth.shape
-    rng = np.random.default_rng(19377 + side)
-    used = np.zeros_like(depth, dtype=bool)
+    used = ~visible.copy()
     # Leave the deeper sulci open so that the separation between neighboring gyri reads from any view.
-    density = area * np.clip(1 - depth / 0.068, 0, 1)
+    density = area * visible * np.clip(1 - depth / 0.068, 0, 1)
     density[:4] = density[-4:] = 0
     candidates = rng.choice(rows * cols, 9500, p=(density / density.sum()).ravel())
     positions, normals = [], []
@@ -225,20 +236,18 @@ def cortical_paths(v, faces, side):
         # Enforce space in model units between strands, including across the longitude seam.
         for i, j in np.round(coords).astype(int):
             j %= cols
-            clearance = 0.058 + 0.32 * depth[i, j]
+            clearance = spacing + depth_spacing * depth[i, j]
             ra = int(np.clip(round(clearance / max(np.linalg.norm(axis_a[i, j]), 0.001)), 1, 8))
             rb = int(np.clip(round(clearance / max(np.linalg.norm(axis_b[i, j]), 0.001)), 1, 24))
             di, dj = ellipse(ra, rb)
             used[np.clip(i + di, 0, rows - 1), (j + dj) % cols] = True
     banks = [0] * len(positions)
-    for path, directions, level in bank_strands(pos, normal, depth, rng):
+    for path, directions, level in bank_strands(pos, normal, depth, rng, visible):
         positions.append(path)
         normals.append(directions)
         banks.append(level)
     positions = [gaussian_filter1d(p, 1.25, axis=0, mode='nearest') for p in positions]
-    small, local_normals, tones = pial_edges(v, faces, side, field, rng)
-    return positions + small, normals + local_normals, banks + tones
-
+    return positions, normals, banks
 
 
 def surface_sections(v, faces, normals, field, levels):
@@ -274,96 +283,108 @@ def surface_sections(v, faces, normals, field, levels):
             yield level, v[i] + t * (v[j] - v[i]), unit(normals[i] + t * (normals[j] - normals[i]))
 
 
-def contour_strands(v, faces, normal, field, levels, rng, anterior_only=False):
-    strands = []
-    for _, xyz, directions in surface_sections(v, faces, normal, field, levels):
-        arc = np.r_[0, np.linalg.norm(np.diff(xyz, axis=0), axis=1).cumsum()]
-        start = rng.uniform(0.008, 0.045)
-        while arc[-1] - start > 0.09:
-            end = min(arc[-1], start + rng.uniform(0.28, 0.69))
-            t = np.linspace(start, end, max(5, round((end-start) / 0.022)))
-            path = np.column_stack([np.interp(t, arc, axis) for axis in xyz.T])
-            ns = unit(np.column_stack([np.interp(t, arc, axis) for axis in directions.T]))
-            # Leave the dorsal surface to the longitudinal tracts.
-            if not anterior_only or path[:, 2].mean() > -0.33:
-                strands.append((gaussian_filter1d(path, 0.65, axis=0, mode='nearest'), ns, 0))
-            start = end + rng.uniform(0.025, 0.085)
-    return strands
+def organic_depth(shape, sigma, amplitude, rng):
+    """Band-limited illustrative folds on the smooth aseg segmentation."""
+    mode = ('nearest', 'wrap')
+    noise = rng.standard_normal(shape)
+    fine = gaussian_filter(noise, sigma, mode=mode)
+    broad = gaussian_filter(noise, np.multiply(sigma, 2.7), mode=mode)
+    field = fine + 0.65 * broad
+    relief = grey_closing(field, size=(19, 23), mode=mode) - field
+    return amplitude * np.clip(relief / np.percentile(relief, 92), 0, 1)
 
 
-def medullary_strands(v, faces, normal, rng):
-    # Trace fixed azimuths on successive transverse MRI sections. The final section
-    # above the scanner cap supplies the measured footprint of the caudal extension.
-    heights = np.linspace(-0.96, -0.157, 57)
-    sections = {}
-    for h, ring, ns in surface_sections(v, faces, normal, v[:, 1], heights):
-        if h not in sections or len(ring) > len(sections[h][0]):
-            sections[h] = (ring, ns)
-    centers = np.array([(ring.min(0) + ring.max(0)) / 2 for ring, _ in sections.values()])
-    axis = gaussian_filter1d(centers, 1.6, axis=0, mode='nearest')
-    slope = np.polyfit(heights[:9], axis[:9, 2], 1)[0]
-    strands = []
-    for angle in np.linspace(0, 2*np.pi, 16, endpoint=False):
-        path, directions = [], []
-        for (ring, ns), center in zip(sections.values(), axis):
-            # Intersect the actual contour with a ray through the medullary axis.
-            theta = angle + 0.14 * np.sin(4 * center[1] + angle)
-            ray = np.array([np.cos(theta), np.sin(theta)])
-            delta = ring[:, [0, 2]] - center[[0, 2]]
-            signed = delta @ [-ray[1], ray[0]]
-            k = np.flatnonzero((signed[:-1] < 0) != (signed[1:] < 0))
-            t = signed[k] / (signed[k] - signed[k+1])
-            hits = ring[k] + t[:, None] * (ring[k+1] - ring[k])
-            j = np.argmax(hits[:, [0, 2]] @ ray)
-            path.append(hits[j])
-            directions.append(ns[k[j]] + t[j] * (ns[k[j]+1] - ns[k[j]]))
-        path, directions = np.array(path), unit(np.array(directions))
-        drop = np.linspace(rng.uniform(0.12, 0.19), 0, 16, endpoint=False)
-        offset = path[0] - axis[0]
-        tail = axis[0] + (1 - 0.20 * drop[:, None] / 0.19) * offset
-        tail[:, 1] = heights[0] - drop
-        tail[:, 2] -= slope * drop
-        path = np.vstack((tail, path))
-        directions = np.vstack(([directions[0]] * len(tail), directions))
-        arc = np.r_[0, np.linalg.norm(np.diff(path, axis=0), axis=1).cumsum()]
-        start = 0.0
-        while arc[-1] - start >= 0.22:
-            end = min(start + rng.uniform(0.22, 0.46), arc[-1])
-            # Keep the MRI samples inside each stroke and interpolate just the cut points.
-            samples = np.r_[start, arc[(arc > start) & (arc < end)], end]
-            stroke = np.column_stack([np.interp(samples, arc, coord) for coord in path.T])
-            ns = np.column_stack([np.interp(samples, arc, coord) for coord in directions.T])
-            strands.append((stroke, unit(ns)))
-            start = end + rng.uniform(0.045, 0.095)
-    # Scatter bank strokes around the shaft while keeping their baked proportion stable.
-    bank_count = round(0.60 * len(strands))
-    banks = np.zeros(len(strands), dtype=int)
-    banks[:bank_count] = 1 + np.arange(bank_count) % 2
-    rng.shuffle(banks)
-    return [(stroke, ns, bank) for (stroke, ns), bank in zip(strands, banks)]
+def cerebellar_field(v, side, rng):
+    center, axes = np.array([0.42, -0.56, -0.78]), np.array([0.46, 0.44, 0.50])
+    # Put superior/inferior on the latitude axis and wrap around each hemisphere.
+    perm = [0, 2, 1]
+    rays, radius = sample_radii(v[:, perm], side, center[perm], axes[perm],
+                                np.linspace(-np.pi/2, np.pi/2, 105),
+                                np.linspace(-np.pi, np.pi, 140, endpoint=False), 8, 0.85)
+    rays = rays[:, :, perm]
+    mode = ('nearest', 'wrap')
+    skin = gaussian_filter(radius, 1.35, mode=mode)
+    measured = grey_closing(skin, size=(13, 15), mode=mode) - skin
+    depth = np.minimum(0.095, organic_depth(skin.shape, (3.2, 5.5), 0.093, rng)
+                       + 0.2 * gaussian_filter(measured, 1, mode=mode))
+    outward = rays * [side, 1, 1]
+    pos = center * [side, 1, 1] + outward * axes * (skin - 0.22 * depth)[..., None]
+    return surface_field(pos, depth, outward)
 
 
-def posterior_paths(v, faces, brainstem, side):
+def brainstem_field(v, faces, rng):
+    t = np.linspace(0, 1, 96)
+    heights = -0.20 - 0.93 * (t + 0.7 * t*t * (1-t))
+    measured = np.r_[heights[heights > -0.95], -0.95]
+    angle = np.linspace(-np.pi, np.pi, 108, endpoint=False)
+    rings = {}
+    for y, ring, _ in surface_sections(v, faces, vertex_normals(v, faces), v[:, 1], measured):
+        if y not in rings or len(ring) > len(rings[y]):
+            rings[y] = ring
+    centers, radii = [], []
+    for y in measured:
+        ring = rings[y][:, [0, 2]]
+        center = (ring.min(0) + ring.max(0)) / 2
+        delta = ring - center
+        theta = np.arctan2(delta[:, 1], delta[:, 0])
+        centers.append(center)
+        radii.append(np.interp(angle, theta, np.linalg.norm(delta, axis=1), period=2*np.pi))
+    centers = gaussian_filter1d(centers, 1.3, axis=0, mode='nearest')
+    radii = gaussian_filter(radii, (1.3, 1.6), mode=('nearest', 'wrap'))
+    drop = np.maximum(measured[-1] - heights, 0)
+    slope = (centers[-1] - centers[-7]) / (measured[-1] - measured[-7])
+    axis = np.stack([np.interp(heights, measured[::-1], c[::-1]) for c in centers.T], -1)
+    axis -= drop[:, None] * slope
+    radius = np.stack([np.interp(heights, measured[::-1], r[::-1]) for r in radii.T], -1)
+    radius *= np.sqrt(np.maximum(0, 1 - (drop / 0.18)**2))[:, None]
+    depth = organic_depth(radius.shape, (4.8, 3.4), 0.09, rng)
+    radius *= 1 - 0.25 * depth
+    outward = np.stack((np.cos(angle), np.zeros_like(angle), np.sin(angle)), -1)
+    pos = np.stack((axis[:, :1] + radius*np.cos(angle), np.broadcast_to(heights[:, None], radius.shape),
+                    axis[:, 1:] + radius*np.sin(angle)), -1)
+    return surface_field(pos, depth, outward)
+
+
+def grid_edges(field, visible, count, rng):
+    """Short surface edges, sampled by physical area and alignment to the local bank."""
+    pos, normal, flow, depth, da, db, area = field
+    rows, cols = depth.shape
+    grid = np.arange(rows * cols).reshape(rows, cols)
+    edges = np.concatenate([np.stack((grid[2:-2], np.roll(grid[2+a:rows-2+a], b, axis=1)), -1)
+                            .reshape(-1, 2) for a, b in [(2, 0), (0, 2), (2, 2), (2, -2)]])
+    a, b = edges.T
+    xyz = pos.reshape(-1, 3)
+    tangent = unit(da * flow[:, :, :1] + db * flow[:, :, 1:]).reshape(-1, 3)
+    alignment = np.abs((unit(xyz[b] - xyz[a]) * tangent[a]).sum(-1))
+    weight = area.ravel()[a] * (0.12 + alignment**2) * visible.ravel()[a] * visible.ravel()[b]
+    return shaded_edges(xyz, normal.reshape(-1, 3), np.clip(depth.ravel()/0.095, 0, 1),
+                        edges, weight, count, rng)
+
+
+def posterior_paths(v, faces, side, envelopes):
     rng = np.random.default_rng(2061 + side)
-    normal = vertex_normals(v, faces)
-    shadow = sulcal_shadow(v, normal)
-    x, y, z = v.T
-    if brainstem:
-        strands = medullary_strands(v, faces, normal, rng)
-        field = y + 0.14 * x*x + 0.03 * np.sin(z * 7)
-        strands += contour_strands(v, faces, normal, field, np.linspace(-0.70, -0.44, 16), rng, True)
-    else:
-        # Shallow oblique leaves bend with the hemispheric dome and measured relief.
-        field = y + 0.17*z + 0.13*(x - side*0.39)**2 + 0.025*np.sin(z*6) + 0.009*shadow
-        strands = contour_strands(v, faces, normal, field, np.arange(field.min()+0.015, field.max(), 0.032), rng)
-    paths, directions, banks = map(list, zip(*strands))
-    edges = faces[:, [0, 1, 1, 2, 2, 0]].reshape(-1, 2)
-    edges = edges[edges[:, 0] < edges[:, 1]]
-    if brainstem:
-        edges = edges[np.min(y[edges], axis=1) > -0.96]
-    weight = 0.2 + shadow[edges].mean(1)
-    small, ns, tones = shaded_edges(v, normal, shadow, edges, weight, 300 if brainstem else 1350, rng)
-    return paths + small, directions + ns, banks + tones
+    field = cerebellar_field(v, side, rng) if side else brainstem_field(v, faces, rng)
+    x, y, z = field[0].transpose(2, 0, 1)
+    visible = np.ones(x.shape, bool)
+    visible[:4] = visible[-4:] = False
+    if side:
+        # Test the upper roof against the same measured cerebral envelope used by the atlas.
+        lateral = np.maximum(0, side*x - PIVOT_X) / AXES[0]
+        vertical, anterior = y / AXES[1], z / AXES[2]
+        latitude = np.arctan2(anterior, np.hypot(lateral, vertical))
+        i = np.rint((latitude / np.pi + 0.5) * (ROWS-1)).astype(int)
+        j = np.rint(np.arctan2(lateral, vertical) / np.pi * (COLS-1)).astype(int)
+        radius = np.sqrt(lateral**2 + vertical**2 + anterior**2)
+        buried = (y > -0.58) & (radius < envelopes[int(side > 0)][i, j] - 0.025)
+        contact = (np.abs(x) < 0.18) & (z > -0.52) & (y > -0.65)
+        visible &= ~(buried | contact)
+    paths, normals, banks = streamline_paths(field, rng, visible, 0.056, 0.30)
+    small, ns, tones = grid_edges(field, visible, 1200 if side else 550, rng)
+    # A compact registration grid places live nodes on this same MRI surface at runtime.
+    row, col = np.meshgrid(np.linspace(0, len(visible)-1.001, 31),
+                           np.arange(48)*visible.shape[1]/48, indexing='ij')
+    anchors = interpolate(field[0], np.stack((row.ravel(), col.ravel()), axis=1))
+    return paths + small, normals + ns, banks + tones, anchors
 
 
 def encoded(a, dtype):
@@ -382,12 +403,14 @@ def main(folder, subcortical):
             left = sum(map(len, paths))
         envelopes.append(envelope(p, side))
     cerebral = sum(map(len, positions))
+    posterior_grids = []
     for name, side in [('Left-Cerebellum-Cortex', -1), ('Right-Cerebellum-Cortex', 1), ('Brain-Stem', 0)]:
         p, faces = read_pial(subcortical / f'{name}.mz3', side * 0.8)
-        paths, directions, levels = posterior_paths(p, faces, side == 0, side)
+        paths, directions, levels, anchors = posterior_paths(p, faces, side, envelopes)
         positions.extend(paths)
         normals.extend(directions)
         banks.extend(levels)
+        posterior_grids.append(anchors)
         if side == 1:
             cerebellum = sum(map(len, positions))
     lengths = list(map(len, positions))
@@ -399,6 +422,8 @@ def main(folder, subcortical):
         'lengths': lengths, 'banks': encoded(np.array(banks), 'u1'), 'leftVertices': left,
         'cerebralVertices': cerebral, 'cerebellumVertices': cerebellum,
         'rows': ROWS, 'columns': COLS, 'axes': AXES.tolist(), 'pivot': PIVOT_X,
+        'posteriorGrid': {'rows': 31, 'columns': 48,
+                          'positions': encoded(np.rint(np.vstack(posterior_grids)*16384), '<i2')},
         'radii': encoded(np.rint(np.stack(envelopes) * 16384), '<u2'),
     }
     target = Path(__file__).resolve().parents[1] / 'components/anatomy/pial.json'

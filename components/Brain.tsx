@@ -32,7 +32,6 @@ export interface BrainProps {
   winningId?: string | null
   focusId?: string | null
   onSelect: (id: string, kind: TargetKind, level?: Site['level']) => void
-  onCollide: (a: string, b: string) => void
 }
 const presets: Record<BrainView, Camera> = {
   global: { yaw: 1.20, pitch: -0.12, zoom: 1.02 },
@@ -74,10 +73,9 @@ export default function Brain(props: BrainProps) {
       dragged: boolean
     } | null = null
     let hover: Site | null = null,
-      shiftId: string | null = null,
       lastInteractionTime = 0,
       hoverSpeed = 1
-    let cursor: { x: number; y: number; clusters: boolean } | null = null
+    let cursor: { x: number; y: number } | null = null
     let energizedAt = -Infinity
     let old = state.current.props,
       oldLayout = state.current.layout
@@ -108,7 +106,6 @@ export default function Brain(props: BrainProps) {
         oldLayout !== network || old.personalOnly !== p.personalOnly
       if (sceneChanged) {
         hover = null
-        shiftId = null
         oldLayout = network
       }
       if (old.view !== p.view || old.resetKey !== p.resetKey) {
@@ -161,7 +158,7 @@ export default function Brain(props: BrainProps) {
         energizedAt = time
       old = p
       if (cursor && !pointer && !sceneChanged) {
-        hover = painter.pick(cursor.x, cursor.y, cursor.clusters) ?? null
+        hover = painter.pick(cursor.x, cursor.y) ?? null
         canvas.style.cursor = hover ? 'pointer' : 'grab'
       }
       const idleFactor = lastInteractionTime
@@ -189,7 +186,6 @@ export default function Brain(props: BrainProps) {
         ...p,
         view: p.view,
         hover,
-        shiftId,
         time,
         motion,
         boost: Math.max(0, 1 - (time - energizedAt) / 1250),
@@ -228,8 +224,8 @@ export default function Brain(props: BrainProps) {
         pointer.x = x
         pointer.y = y
       } else {
-        cursor = { x, y, clusters: e.shiftKey }
-        hover = painter.pick(x, y, e.shiftKey) ?? null
+        cursor = { x, y }
+        hover = painter.pick(x, y) ?? null
         canvas.style.cursor = hover ? 'pointer' : 'grab'
       }
     }
@@ -240,29 +236,21 @@ export default function Brain(props: BrainProps) {
       pointer = null
       cursor =
         e.pointerType === 'mouse' && x >= 0 && x <= w && y >= 0 && y <= h
-          ? { x, y, clusters: e.shiftKey }
+          ? { x, y }
           : null
       hover = null
       canvas.style.cursor = 'grab'
       if (canvas.hasPointerCapture(e.pointerId))
         canvas.releasePointerCapture(e.pointerId)
       if (!clicked) return
-      const site = painter.pick(x, y, e.shiftKey)
+      const site = painter.pick(x, y)
       if (!site) return
-      if (e.shiftKey && site.kind === 'cluster') {
-        if (shiftId && site.id !== shiftId) {
-          state.current.props.onCollide(shiftId, site.id)
-          shiftId = null
-        } else shiftId = shiftId === site.id ? null : site.id
-      } else {
-        shiftId = null
-        const angles = focusAngles(site.p)
-        target.yaw = shortestAngle(angles.yaw, camera.yaw)
-        target.pitch = angles.pitch
-        target.zoom = Math.max(target.zoom, 1.11)
-        lastInteractionTime = performance.now()
-        state.current.props.onSelect(site.id, site.kind, site.level)
-      }
+      const angles = focusAngles(site.p)
+      target.yaw = shortestAngle(angles.yaw, camera.yaw)
+      target.pitch = angles.pitch
+      target.zoom = Math.max(target.zoom, 1.11)
+      lastInteractionTime = performance.now()
+      state.current.props.onSelect(site.id, site.kind, site.level)
     }
     const cancel = () => {
       cursor = null
@@ -305,7 +293,6 @@ export default function Brain(props: BrainProps) {
           target.zoom = clamp(target.zoom / 1.12, 0.62, 3.8)
         },
         Escape: () => {
-          shiftId = null
           Object.assign(target, presets[state.current.props.view])
         },
       }
@@ -348,7 +335,7 @@ export default function Brain(props: BrainProps) {
         ref={element}
         tabIndex={0}
         role="img"
-        aria-label="三维知识脑图，包含大脑、小脑与脑干。点击星点查看回答或洞察。方向键旋转，加减键缩放，按住 Shift 依次点击两个话题可对照原帖。"
+        aria-label="拖动旋转 · 滚轮缩放 · 点击星点或脑区查看原帖"
         style={{
           display: 'block',
           width: '100%',
