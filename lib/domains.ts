@@ -12,7 +12,7 @@ export interface Domain {
 export const brainstemDomain = {
   region: '经验与观察',
   name: '日常与生活经验',
-  color: '#5CE1E6',
+  color: '#0D8A9E',
   side: 'right',
   locus: 'brainstem',
   u: 0,
@@ -21,7 +21,7 @@ export const brainstemDomain = {
 export const cerebellumDomain = {
   region: '实操与技艺',
   name: '实操与方法沉淀',
-  color: '#6EE7B7',
+  color: '#177E5B',
   side: 'left',
   locus: 'cerebellum',
   u: -0.35,
@@ -32,7 +32,7 @@ export const domains: readonly Domain[] = [
   {
     region: '模型与学习',
     name: 'AI 与大模型',
-    color: '#74ACFF',
+    color: '#2563EB',
     side: 'left',
     u: 0.54,
     v: 0.32,
@@ -40,7 +40,7 @@ export const domains: readonly Domain[] = [
   {
     region: '工程与计算',
     name: '软件与工程',
-    color: '#59DCF3',
+    color: '#0E7490',
     side: 'left',
     u: 0.35,
     v: 0.72,
@@ -48,7 +48,7 @@ export const domains: readonly Domain[] = [
   {
     region: '研究与方法',
     name: '科研与学术',
-    color: '#AC9DFF',
+    color: '#4F46E5',
     side: 'left',
     u: -0.43,
     v: 0.27,
@@ -56,7 +56,7 @@ export const domains: readonly Domain[] = [
   {
     region: '自然与实验',
     name: '自然科学与医学',
-    color: '#78E2BF',
+    color: '#1F7A63',
     side: 'left',
     u: -0.51,
     v: 0.7,
@@ -64,7 +64,7 @@ export const domains: readonly Domain[] = [
   {
     region: '市场与资本',
     name: '金融与投资',
-    color: '#FFCC83',
+    color: '#B46924',
     side: 'right',
     u: 0.64,
     v: 0.55,
@@ -72,7 +72,7 @@ export const domains: readonly Domain[] = [
   {
     region: '劳动与组织',
     name: '职场与求职',
-    color: '#FFA894',
+    color: '#C2593F',
     side: 'right',
     u: 0.12,
     v: 0.24,
@@ -80,7 +80,7 @@ export const domains: readonly Domain[] = [
   {
     region: '教育与流动',
     name: '教育与成长',
-    color: '#BCABFF',
+    color: '#6D5CAE',
     side: 'right',
     u: -0.54,
     v: 0.28,
@@ -88,7 +88,7 @@ export const domains: readonly Domain[] = [
   {
     region: '历史与制度',
     name: '历史、法律与社会',
-    color: '#EBA7D9',
+    color: '#9E4B6C',
     side: 'right',
     u: -0.57,
     v: 0.72,
@@ -96,7 +96,7 @@ export const domains: readonly Domain[] = [
   {
     region: '心理与选择',
     name: '心理、关系与生活',
-    color: '#FF94B6',
+    color: '#C44D5E',
     side: 'right',
     u: 0.08,
     v: 0.76,
@@ -111,13 +111,13 @@ export function domainOf(region?: string) {
 /** Use a quieter version of the domain color on the cortical fibers. */
 export function shellTint(color: string) {
   const pigment = parseInt(color.slice(1), 16)
-  const slate = 0x748fb5
+  const slate = 0x526a80
   return (
     '#' +
     [16, 8, 0]
       .map((shift) => {
         const channel =
-          ((pigment >> shift) & 255) * 0.45 + ((slate >> shift) & 255) * 0.55
+          ((pigment >> shift) & 255) * 0.46 + ((slate >> shift) & 255) * 0.54
         return Math.round(channel).toString(16).padStart(2, '0')
       })
       .join('')

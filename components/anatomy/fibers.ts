@@ -23,12 +23,12 @@ export type FiberMessage =
 
 // Depth affects the ink on each individual fiber. The space between fibers stays clear.
 const weights = [
-  { width: 0.59, alpha: 0.038 },
-  { width: 0.69, alpha: 0.085 },
-  { width: 0.76, alpha: 0.2 },
-  { width: 0.85, alpha: 0.4 },
-  { width: 0.94, alpha: 0.54 },
-  { width: 1.05, alpha: 0.68 },
+  { width: 0.59, alpha: 0.03 },
+  { width: 0.69, alpha: 0.08 },
+  { width: 0.76, alpha: 0.21 },
+  { width: 0.85, alpha: 0.49 },
+  { width: 0.94, alpha: 0.65 },
+  { width: 1.05, alpha: 0.80 },
 ]
 const TAU = 2 * Math.PI
 

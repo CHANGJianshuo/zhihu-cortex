@@ -36,7 +36,7 @@ interface VisibleState {
   boost?: number
 }
 const BLUE = domains[0].color,
-  CORAL = '#DCA1AC'
+  CORAL = '#BE3656'
 const linkStyles = {
   source: { width: 0.82, alpha: 0.57 },
   branch: { width: 1.02, alpha: 0.68 },
@@ -94,22 +94,24 @@ function starSprite(color: string) {
   sprite.width = sprite.height = 64
   const ctx = sprite.getContext('2d')!
   const glow = ctx.createRadialGradient(32, 32, 0, 32, 32, 32)
-  glow.addColorStop(0, '#f7fcff')
-  glow.addColorStop(0.09, color)
-  glow.addColorStop(0.24, color + '9c')
-  glow.addColorStop(0.52, color + '2a')
+  glow.addColorStop(0, color + '66')
+  glow.addColorStop(0.52, color + '22')
   glow.addColorStop(1, color + '00')
   ctx.fillStyle = glow
   ctx.fillRect(0, 0, 64, 64)
   ctx.translate(32, 32)
   ctx.rotate(0.18)
-  ctx.fillStyle = '#e5f3ffdb'
+  ctx.fillStyle = color
   ctx.beginPath()
   ctx.moveTo(0, -17)
   ctx.quadraticCurveTo(1, -1, 12, 0)
   ctx.quadraticCurveTo(1, 1, 0, 17)
   ctx.quadraticCurveTo(-1, 1, -12, 0)
   ctx.quadraticCurveTo(-1, -1, 0, -17)
+  ctx.fill()
+  ctx.beginPath()
+  circle(ctx, 0, 0, 2)
+  ctx.fillStyle = '#FFFFFF'
   ctx.fill()
   return sprite
 }
@@ -206,7 +208,7 @@ function prepareScene(layout: Layout, state: VisibleState) {
         ? BLUE
         : site.insight
           ? CORAL
-          : (site.color ?? '#AAC8E3')
+          : (site.color ?? '#59728C')
     const chars = Array.from(site.label)
     const limit = selected || site === state.hover ? 28 : site.insight ? 13 : 16
     const title =
@@ -264,7 +266,7 @@ function prepareScene(layout: Layout, state: VisibleState) {
       ? winner || fiber.insight.adopted || fiber.insight.kind === 'bridge'
         ? BLUE
         : CORAL
-      : (fiber.color ?? '#8DAAC6')
+      : (fiber.color ?? '#64748B')
     const visible =
       (from.lit || to.lit) &&
       (from.inDomain || to.inDomain) &&
@@ -488,7 +490,7 @@ export class CortexPainter {
           ? clamp(1.9 * m.p.scale, 1.65, 2.15)
           : m.accent || m.cited || m.winning || m.featured
             ? 1.65
-            : 0.88 + 0.68 * ringReveal
+            : 1.25 + 0.45 * ringReveal
       } else if (state.view === 'top')
         m.radius = s.kind === 'insight' ? 3.45 : s.level === 1 ? 3.8 : 2.7
       else m.radius = s.kind === 'insight' ? 3.2 : s.level === 1 ? 3.25 : 2.45
@@ -498,6 +500,22 @@ export class CortexPainter {
     ctx.setTransform(dpr, 0, 0, dpr, 0, 0)
     ctx.globalAlpha = 1
     ctx.clearRect(0, 0, w, h)
+    const ascendingTracts = layout.sites.length ? this.scene.projections : resting.projections
+    ctx.beginPath()
+    for (const tract of ascendingTracts) {
+      const live = 'fiber' in tract
+      if ((live ? tract.from.site.locus : tract.locus) !== 'brainstem') continue
+      const controls = live ? tract.fiber.controls : tract.controls
+      const a = live ? tract.from.p : T.project(controls[0])
+      const b = T.project(controls[1]), c = T.project(controls[2])
+      const d = live ? tract.to.p : T.project(controls[3])
+      ctx.moveTo(a.x, a.y)
+      ctx.bezierCurveTo(b.x, b.y, c.x, c.y, d.x, d.y)
+    }
+    ctx.strokeStyle = '#5B7894'
+    ctx.globalAlpha = 0.24
+    ctx.lineWidth = 2.2
+    ctx.stroke()
     if (!layout.sites.length) this.drawResting(T, state.view)
     this.drawFibers(T, this.scene, state.view)
     // Estimate the occupied screen area so zooming into a sparse patch restores its light.
@@ -506,13 +524,13 @@ export class CortexPainter {
       0.55,
       1 / Math.sqrt(1 + (180 * visibleNodeWeight) / graphArea),
     )
-    this.drawSites(this.scene, w, h, state, ringReveal, nodeBrightness)
+    this.drawSites(this.scene, w, h, state, nodeBrightness)
     if (state.motion) this.dynamics(T, this.scene, state)
     this.placedLabels.length = 0
     if (w >= 420 && state.view === 'top') {
       ctx.font = '11px ' + fontStack
-      ctx.fillStyle = '#8b98a7'
-      ctx.globalAlpha = 0.68
+      ctx.fillStyle = '#5A6B7E'
+      ctx.globalAlpha = 0.78
       ctx.textBaseline = 'top'
       const labels = ['左脑 · 理工与科研', '右脑 · 商业与人文']
       if (T.ca < -0.01) labels.reverse()
@@ -642,7 +660,6 @@ export class CortexPainter {
     w: number,
     h: number,
     state: VisibleState,
-    reveal: number,
     nodeBrightness: number,
   ) {
     const ctx = this.ctx
@@ -662,33 +679,14 @@ export class CortexPainter {
             continue
           circle(ctx, p.x, p.y, radius)
         }
-        if (site.personal) {
-          ctx.globalAlpha = Math.min(
-            1,
-            (front || (state.view === 'top' && !site.locus) ? 0.88 : 0.25) * opacity,
-          )
+        const near = front || (state.view === 'top' && !site.locus && site.personal)
+        ctx.globalAlpha = Math.min(1, (near ? 0.95 : 0.36) * opacity)
+        ctx.fillStyle = site.personal ? color : '#FFFFFF'
+        ctx.fill()
+        if (!site.personal) {
+          ctx.lineWidth = 0.9
           ctx.strokeStyle = color
-          ctx.lineWidth = 0.78
-          ctx.fillStyle = '#EEF7FF'
-          ctx.fill()
           ctx.stroke()
-        } else {
-          if (reveal < 1) {
-            ctx.fillStyle = color
-            ctx.globalAlpha = (front ? 0.6 : 0.19) * opacity * (1 - reveal)
-            ctx.fill()
-          }
-          if (reveal > 0) {
-            ctx.globalAlpha = Math.min(
-              1,
-              (front ? 0.79 : 0.35) * opacity * reveal,
-            )
-            ctx.fillStyle = '#0B111E'
-            ctx.fill()
-            ctx.lineWidth = 0.7
-            ctx.strokeStyle = color
-            ctx.stroke()
-          }
         }
       }
     }
@@ -711,44 +709,28 @@ export class CortexPainter {
         frontVisible(site.locus, p.z, state.view) ||
         (state.view === 'top' && !site.locus && (site.kind !== 'node' || site.personal))
       const opacity = Math.min(1, (front ? 0.95 : 0.45) * m.opacity * brightness)
-      if (
-        site.kind === 'cluster' ||
-        (site.kind === 'insight' && (m.selected || m.featured))
-      ) {
+      ctx.globalAlpha = opacity
+      ctx.beginPath()
+      circle(ctx, p.x, p.y, radius)
+      ctx.fillStyle = site.kind === 'node' && site.personal ? color : '#FFFFFF'
+      ctx.fill()
+      ctx.strokeStyle = color
+      ctx.lineWidth = site.kind === 'node' ? 1.25 : 1.1
+      ctx.stroke()
+      if (site.kind !== 'node') {
         const wave =
           site.insight && state.motion
             ? 0.7 * Math.sin(state.time * 0.0017) + (state.boost ?? 0)
             : 0
-        ctx.globalAlpha = opacity
         const spread = m.accent ? 7.5 : site.kind === 'insight' ? 4.8 : 6.4
         const glowSize = radius * spread * Math.sqrt(brightness) + wave
-        this.star(p.x, p.y, glowSize, color)
-      }
-      const community = site.kind === 'node' && !site.personal
-      ctx.globalAlpha = opacity
-      ctx.beginPath()
-      circle(ctx, p.x, p.y, radius)
-      ctx.fillStyle = community
-        ? '#0B111E'
-        : site.kind === 'cluster'
-          ? '#E8F6FF'
-          : color
-      ctx.fill()
-      ctx.strokeStyle = color
-      ctx.lineWidth = site.kind === 'node' ? 0.85 : 0.72
-      ctx.stroke()
-      if (site.kind === 'insight') {
-        ctx.beginPath()
         if (site.insight?.adopted) {
+          ctx.beginPath()
           ctx.moveTo(p.x - 2.3, p.y)
           ctx.lineTo(p.x - 0.6, p.y + 1.7)
           ctx.lineTo(p.x + 2.4, p.y - 1.8)
           ctx.stroke()
-        } else {
-          circle(ctx, p.x, p.y, 0.83)
-          ctx.fillStyle = '#F5F2F2'
-          ctx.fill()
-        }
+        } else this.star(p.x, p.y, glowSize, color)
       }
     }
   }
@@ -964,7 +946,7 @@ export class CortexPainter {
       ctx.globalAlpha = 1
       ctx.beginPath()
       circle(ctx, x, y, 8.8)
-      ctx.fillStyle = '#204878'
+      ctx.fillStyle = focused ? '#183B66' : '#1D4ED8'
       ctx.fill()
       ctx.strokeStyle = '#FFFFFF'
       ctx.lineWidth = 1.8
@@ -1155,16 +1137,16 @@ export class CortexPainter {
       ctx.textAlign = 'left'
       ctx.textBaseline = 'top'
       ctx.lineJoin = 'round'
-      ctx.lineWidth = domain ? 3.1 : 2.55
+      ctx.lineWidth = 3.3
       ctx.globalAlpha = alpha
-      ctx.strokeStyle = 'rgba(6, 9, 14, 0.92)'
+      ctx.strokeStyle = 'rgba(255, 255, 255, 0.95)'
       ctx.strokeText(text, x, y)
       ctx.fillStyle =
-        domain ? '#ECF2F8' : citation || size >= 12.5
-          ? '#DCE3E9'
+        citation || size >= 12.5
+          ? '#142238'
           : overview || size === 11.2
-            ? '#B9C5CF'
-            : '#A4B3C0'
+            ? '#26384F'
+            : '#475970'
       ctx.fillText(text, x, y)
       return true
     }

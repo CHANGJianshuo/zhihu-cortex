@@ -41,20 +41,11 @@ function inksFor(
   const subdued = focus || highlighted?.length
   return domains.map((d) => {
     const selected = d.region === focus || highlighted?.includes(d.region)
-    if (d.locus && d.locus !== 'cerebrum') {
-      return {
-        color: selected ? d.color : shellTint(d.color),
-        opacity: selected ? 1 : subdued ? 0.2 : populated ? 0.54 : 0.78,
-      }
-    }
+    const posterior = d.locus === 'brainstem' || d.locus === 'cerebellum'
+    const opacity = populated ? (posterior ? 0.62 : 0.74) : (posterior ? 0.84 : 0.95)
     return {
       color: selected ? d.color : shellTint(d.color),
-      opacity:
-        !selected && (focus || highlighted?.length)
-          ? 0.24
-          : populated
-            ? 0.73
-            : 1,
+      opacity: selected ? 1 : subdued ? 0.2 : opacity,
     }
   })
 }
