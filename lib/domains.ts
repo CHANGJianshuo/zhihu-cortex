@@ -11,117 +11,43 @@ export interface Domain {
   u: number
   v: number
 }
-export const brainstemDomain = {
-  region: '经验与观察',
-  name: '日常与生活经验',
-  color: '#2563A6',
-  darkColor: '#5CE1E6',
-  side: 'right',
-  locus: 'brainstem',
-  u: 0,
-  v: 0.5,
-} as const
-export const cerebellumDomain = {
-  region: '实操与技艺',
-  name: '实操与方法沉淀',
-  color: '#2C7A7B',
-  darkColor: '#6EE7B7',
-  side: 'left',
-  locus: 'cerebellum',
-  u: -0.35,
-  v: 0.55,
-} as const
-
-export const domains: readonly Domain[] = [
-  {
-    region: '模型与学习',
-    name: 'AI 与大模型',
-    color: '#1772F6',
-    darkColor: '#74ACFF',
-    side: 'left',
-    u: 0.54,
-    v: 0.32,
-  },
-  {
-    region: '工程与计算',
-    name: '软件与工程',
-    color: '#0E7490',
-    darkColor: '#59DCF3',
-    side: 'left',
-    u: 0.35,
-    v: 0.72,
-  },
-  {
-    region: '研究与方法',
-    name: '科研与学术',
-    color: '#4F46E5',
-    darkColor: '#AC9DFF',
-    side: 'left',
-    u: -0.43,
-    v: 0.27,
-  },
-  {
-    region: '自然与实验',
-    name: '自然科学与医学',
-    color: '#1E7E62',
-    darkColor: '#78E2BF',
-    side: 'left',
-    u: -0.51,
-    v: 0.7,
-  },
-  {
-    region: '市场与资本',
-    name: '金融与投资',
-    color: '#B86B1F',
-    darkColor: '#FFCC83',
-    side: 'right',
-    u: 0.64,
-    v: 0.55,
-  },
-  {
-    region: '劳动与组织',
-    name: '职场与求职',
-    color: '#C4563A',
-    darkColor: '#FFA894',
-    side: 'right',
-    u: 0.12,
-    v: 0.24,
-  },
-  {
-    region: '教育与流动',
-    name: '教育与成长',
-    color: '#6B5AED',
-    darkColor: '#BCABFF',
-    side: 'right',
-    u: -0.54,
-    v: 0.28,
-  },
-  {
-    region: '历史与制度',
-    name: '历史、法律与社会',
-    color: '#9B4D73',
-    darkColor: '#EBA7D9',
-    side: 'right',
-    u: -0.57,
-    v: 0.72,
-  },
-  {
-    region: '心理与选择',
-    name: '心理、关系与生活',
-    color: '#C2485C',
-    darkColor: '#FF94B6',
-    side: 'right',
-    u: 0.08,
-    v: 0.76,
-  },
-  brainstemDomain,
-  cerebellumDomain,
-]
-export function domainOf(region?: string) {
-  return region ? regionsByName.get(region) : undefined
+function territory(region: string, side: Domain['side'], u: number, v: number, color: string, darkColor: string, terms: string, locus?: Locus) {
+  const keywords = terms.split('|')
+  return { region, name: region, side, u, v, color, darkColor, locus, keywords, pattern: new RegExp(terms, 'gi') }
 }
-
+export const brainstemDomain = territory('数码生活与身心日常', 'right', 0, .5, '#2563A6', '#5CE1E6', '手机|iOS|输入法|电脑|数码|睡眠|作息|饮食|营养|旅行|城市|宠物|日常', 'brainstem')
+export const cerebellumDomain = territory('效率方法与创作实操', 'left', -.35, .55, '#2C7A7B', '#6EE7B7', '时间管理|知识管理|笔记|学习方法|工作流|摄影|设计|写作|剪辑|手作|烹饪|健身', 'cerebellum')
+export const domains = [
+  territory('大模型与智能体', 'left', .63, .25, '#1772F6', '#74ACFF', 'Agent|大模型|LLM|Claude|GPT|提示词|RAG|多模态|推理模型|对齐|智能体|大语言模型|人工智能'),
+  territory('机器学习与算法', 'left', .05, .22, '#4F46E5', '#AC9DFF', '深度学习|神经网络|强化学习|可解释性|训练|微调|机器学习|算法'),
+  territory('软件工程与架构', 'left', .64, .72, '#0E7490', '#59DCF3', '编程|代码|系统设计|开源|操作系统|数据库|后端|前端|OpenCode|Cursor|编译器|软件工程|计算机'),
+  territory('硬件、芯片与算力', 'left', .10, .76, '#176894', '#87CFF0', '芯片|GPU|英伟达|黄仁勋|半导体|算力|硬件|机器人|自动驾驶'),
+  territory('数学与理论科学', 'left', -.65, .25, '#6942A6', '#C2AAFF', '数学|猜想|庞加莱|拓扑|几何|证明|代数|物理|量子|天文|宇宙'),
+  territory('生命科学与医学', 'left', -.67, .73, '#1E7E62', '#78E2BF', '生物|医学|基因|脑科学|临床|疾病|药学|细胞|实验'),
+  territory('数据与量化分析', 'left', -.24, .49, '#387465', '#A1D9C9', '数据分析|统计|概率|建模|量化|因子'),
+  territory('金融市场与加密资产', 'right', .72, .2, '#A66314', '#FFC97B', '股票|基金|美股|A股|比特币|加密货币|期权|估值|证券|炒股|股市|投资'),
+  territory('宏观经济与房产商业', 'right', .24, .16, '#AF682B', '#F6B798', '宏观|经济|房地产|房价|土地财政|货币|通胀|商业模式|消费主义|创业'),
+  territory('科技产业与人物观察', 'right', -.24, .18, '#816B19', '#D8CD74', '硅谷|大厂|互联网行业|科技史|黑客松|商业人物|行业趋势'),
+  territory('求职面试与职业跃迁', 'right', -.72, .21, '#C4563A', '#FFA894', '求职|面试|八股文|简历|校招|跳槽|转行|薪资|offer|应届生'),
+  territory('职场组织与体制生存', 'right', .68, .50, '#A74C65', '#F4A5BF', '管理|裁员|考公|公务员|央企|副业|上班|劳动法|组织|职场'),
+  territory('高等教育与学术读研', 'right', .08, .5, '#685AC1', '#BCABFF', '大学|读研|博士|研究生|导师|论文|科研|留学|选专业|学术'),
+  territory('基础教育与成长分化', 'right', -.57, .5, '#866096', '#DAB0E8', '高考|应试教育|中学|高中|寒门|晚熟|家庭教育|青少年|学校'),
+  territory('影视、游戏与流行文化', 'right', .72, .8, '#935F1C', '#EEC886', '电影|导演|诺兰|动漫|二次元|游戏|Steam|音乐|科幻|剧集'),
+  territory('文学、哲学与审美思考', 'right', .26, .83, '#8B497C', '#DF9FCE', '文学|小说|哲学|美学|艺术|阅读|书籍|taste|审美|思想'),
+  territory('历史、法律与公共议题', 'right', -.23, .79, '#9B4D73', '#EBA7D9', '历史|朝代|三国|战争|国际关系|政治|法律|立法|制度|阶层|人口'),
+  territory('心理洞察与亲密关系', 'right', -.73, .8, '#C2485C', '#FF94B6', '心理|原生家庭|情绪|焦虑|抑郁|人格|创伤|亲密关系|恋爱|婚姻|社交'),
+  cerebellumDomain, brainstemDomain,
+]
 const regionsByName = new Map(domains.map(d => [d.region, d]))
+const aliases: Record<string, string> = {
+  模型与学习: '大模型与智能体', 工程与计算: '软件工程与架构', 研究与方法: '高等教育与学术读研',
+  自然与实验: '生命科学与医学', 市场与资本: '金融市场与加密资产', 劳动与组织: '职场组织与体制生存',
+  教育与流动: '基础教育与成长分化', 历史与制度: '历史、法律与公共议题', 心理与选择: '心理洞察与亲密关系',
+  经验与观察: brainstemDomain.region, 实操与技艺: cerebellumDomain.region,
+}
+export function domainOf(region?: string) {
+  return region ? regionsByName.get(region) ?? regionsByName.get(aliases[region]) : undefined
+}
 export function domainColor(region?: string, dark = false) {
   const domain = domainOf(region)
   return dark ? domain?.darkColor : domain?.color
@@ -143,64 +69,19 @@ export function shellTint(color: string, dark = false) {
   )
 }
 
-const lobes = [
-  [
-    '模型与学习',
-    'left',
-    'AI|机器学习|模型|人工智能|神经网络|强化学习|大语言|训练|GPT|算法|agent|RAG|推理|数学',
-  ],
-  [
-    '工程与计算',
-    'left',
-    '计算机|开发|代码|程序|系统设计|工程师|芯片|编程|数据结构|架构|开源|软[硬件]|软件|技术栈|编译',
-  ],
-  [
-    '自然与实验',
-    'left',
-    '物理|科学|实验|化学|生物|医学|细胞|宇宙|天文|脑科|电[池路]|基因|疾病|能源|量子|材料',
-  ],
-  [
-    '研究与方法',
-    'left',
-    '科研|博士|论文|研究生|研究方法|统计|文献|学术|导师|期刊|论证|课题|实验室',
-  ],
-  [
-    '市场与资本',
-    'right',
-    '市[场值]|投资|经济|房[地产价]|股票|股市|金融|利率|A股|土地|货币|交易|财政|基金|盈利|炒股',
-  ],
-  [
-    '劳动与组织',
-    'right',
-    '职[场业]|工作|程序员|大厂|创业|团队|岗位|裁员|工资|就业|公司|跳槽|管理|老板|收入|考公',
-  ],
-  [
-    '教育与流动',
-    'right',
-    '教育|大学|高考|考研|学校|专业|报考|学生|家庭|阶[级层]|上岸|父母|孩子|留学',
-  ],
-  [
-    '历史与制度',
-    'right',
-    '历史|战争|国家|制度|政治|文明|朝代|封建|政府|政策|社会|权力|美国|中国',
-  ],
-  [
-    '心理与选择',
-    'right',
-    '心理|情[绪感]|认知|关系|婚|人生|选择|成长|朋友|内心|体验|焦虑|性格|感受|生活',
-  ],
-] as const
-const patterns = lobes.map((x) => new RegExp(x[2], 'gi'))
-export function classify(
-  title: string,
-  body: string,
-): Pick<Source, 'side' | 'cluster'> {
-  const scores = patterns.map(
-    (re) =>
-      (title.match(re)?.length ?? 0) * 4 +
-      (body.slice(0, 380).match(re)?.length ?? 0),
-  )
-  let idx = scores.indexOf(Math.max(...scores))
-  if (!scores[idx]) return { side: 'right', cluster: '经验与观察' }
-  return { side: lobes[idx][1], cluster: lobes[idx][0] }
+export function classify(title: string, body: string): Pick<Source, 'side' | 'cluster'> {
+  let best = brainstemDomain, bestTitle = 0, bestBody = 0
+  const excerpt = body.slice(0, 380)
+  for (const domain of domains) {
+    const weight = (s: string) => (s.match(domain.pattern) ?? []).reduce((n, word) => n + Math.min(5, word.length), 0)
+    const titleScore = weight(title)
+    if (titleScore < bestTitle) continue
+    const bodyScore = weight(excerpt)
+    if (titleScore > bestTitle || bodyScore > bestBody) {
+      best = domain
+      bestTitle = titleScore
+      bestBody = bodyScore
+    }
+  }
+  return { side: best.side, cluster: best.region }
 }

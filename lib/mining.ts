@@ -1,6 +1,6 @@
-import { hash, Zhihu } from "./zhihu";
+import { hash, mapLimit, untilAbort, Zhihu } from "./zhihu";
 import type { Source, Insight, Variable, Verdict } from "./types";
-import { clean } from "./corpus";
+import { clean, type Progress } from "./corpus";
 
 export type Pair = { a: Source; b: Source; score: number };
 export type MineKind = Insight["kind"];
@@ -23,76 +23,90 @@ const count = (s: string, r: RegExp) => s.match(r)?.length ?? 0;
 const evidence = (s: Source) =>
   s.text.length > 45 && !s.id.startsWith("question-");
 export function rankedPairs(sources: Source[], kind: MineKind): Pair[] {
-  const rows = sources.filter(evidence);
-  const specs = rows.map((s) => {
+  const recent = Date.now() / 1000 - 180 * 86400;
+  const bridge = kind === "bridge";
+  const buckets = new Map<string, { left: Source[]; right: Source[] }>();
+  const ranked = sources.filter(evidence).sort((a, b) =>
+    Number(b.origin === "personal") - Number(a.origin === "personal") ||
+    b.text.length - a.text.length || (b.votes ?? 0) - (a.votes ?? 0));
+  const cap = bridge ? 180 : kind === "detox" ? 50 : 100;
+  for (const s of ranked) {
+    const key = bridge ? "bridge" : s.cluster;
+    const bucket = buckets.get(key) ?? { left: [], right: [] };
+    buckets.set(key, bucket);
+    const left = bridge ? s.side === "left" : s.origin === "personal" &&
+      (kind !== "detox" || !!s.created && s.created < recent - 365 * 86400);
+    const right = bridge ? s.side === "right" : kind !== "detox" ||
+      s.origin === "community" && !!s.created && s.created >= recent;
+    if (left && bucket.left.length < cap) bucket.left.push(s);
+    if (right && bucket.right.length < cap) bucket.right.push(s);
+  }
+  function describe(s: Source) {
     const str = s.title + " " + s.text.slice(0, 430);
     return {
       s,
       topic: grams(s.title),
       claims: grams(s.text.slice(0, 200)),
-      polarity: count(str, signals[0]) - count(str, signals[1]),
-      mechanism: mechanisms.map((r) => Math.min(4, count(str, r))),
+      polarity: kind === "conflict" ? count(str, signals[0]) - count(str, signals[1]) : 0,
+      mechanism: bridge ? mechanisms.map((r) => Math.min(4, count(str, r))) : [],
     };
-  });
+  }
+  const specs = new Map<Source, ReturnType<typeof describe>>();
+  function spec(source: Source) {
+    let row = specs.get(source);
+    if (!row) { row = describe(source); specs.set(source, row); }
+    return row;
+  }
   const out: Pair[] = [];
-  const recent = Date.now() / 1000 - 180 * 86400;
-  for (let i = 0; i < specs.length; i++) {
-    const a = specs[i];
-    if (kind === "bridge" ? a.s.side !== "left" : a.s.origin !== "personal")
-      continue;
-    if (
-      kind === "detox" &&
-      (!a.s.created || a.s.created > recent - 365 * 86400)
-    )
-      continue;
-    for (const b of specs) {
-      if (a.s.id === b.s.id || (a.s.author && a.s.author === b.s.author))
-        continue;
-      if (
-        kind === "bridge" ? b.s.side !== "right" : a.s.cluster !== b.s.cluster
-      )
-        continue;
-      if (
-        kind === "bridge" &&
-        a.s.origin !== "personal" &&
-        b.s.origin !== "personal"
-      )
-        continue;
-      if (
-        kind === "detox" &&
-        (b.s.origin !== "community" || !b.s.created || b.s.created < recent)
-      )
-        continue;
-      const topic = overlap(a.topic, b.topic);
-      if (kind !== "bridge" && topic < 0.05) continue;
-      const claims = overlap(a.claims, b.claims);
-      if (claims > 0.84) continue;
-      const authorSignal =
-        Number(!!a.s.author) +
-        Number(!!b.s.author) +
-        Number(!!a.s.headline) * 0.3 +
-        Number(!!b.s.headline) * 0.3;
-      let score = 0;
-      if (kind === "bridge") {
-        const shared = a.mechanism.map((v, k) => Math.min(v, b.mechanism[k]));
-        if (!Math.max(...shared) || topic > 0.45) continue;
-        score =
-          Math.max(...shared) * 1.5 +
-          shared.reduce((p, n) => p + n, 0) * 0.18 +
-          authorSignal * 0.55 +
-          Number(a.s.origin === "personal" && b.s.origin === "personal") * 0.4;
-      } else {
-        score =
-          topic * 6 +
-          claims * 2 +
-          authorSignal * 0.55 +
-          Math.min(12, Math.log1p((a.s.votes ?? 0) + (b.s.votes ?? 0))) * 0.06;
-        score +=
-          kind === "conflict"
-            ? Math.min(5, Math.abs(a.polarity - b.polarity)) * 0.32
-            : Math.min(6, (b.s.created! - a.s.created!) / (365 * 86400)) * 0.13;
+  const groups = [...buckets.values()].filter(g => g.left.length && g.right.length);
+  for (const { left, right } of groups) {
+    // Spread a bounded comparison budget over topics and over both ranked lists.
+    const large = sources.length > 2500;
+    const anchors = large ? Math.min(left.length, Math.max(2, Math.floor(96 / groups.length))) : left.length;
+    const peers = large ? Math.min(right.length, 6) : right.length;
+    for (let i = 0; i < anchors; i++) {
+      const a = spec(left[Math.floor(i * left.length / anchors)]);
+      for (let j = 0; j < peers; j++) {
+        const b = spec(right[(i + Math.floor(j * right.length / peers)) % right.length]);
+        if (a.s.id === b.s.id || (a.s.author && a.s.author === b.s.author))
+          continue;
+        if (
+          kind === "bridge" &&
+          a.s.origin !== "personal" &&
+          b.s.origin !== "personal"
+        )
+          continue;
+        const topic = overlap(a.topic, b.topic);
+        if (kind !== "bridge" && topic < 0.05) continue;
+        const claims = overlap(a.claims, b.claims);
+        if (claims > 0.84) continue;
+        const authorSignal =
+          Number(!!a.s.author) +
+          Number(!!b.s.author) +
+          Number(!!a.s.headline) * 0.3 +
+          Number(!!b.s.headline) * 0.3;
+        let score = 0;
+        if (kind === "bridge") {
+          const shared = a.mechanism.map((v, k) => Math.min(v, b.mechanism[k]));
+          if (!Math.max(...shared) || topic > 0.45) continue;
+          score =
+            Math.max(...shared) * 1.5 +
+            shared.reduce((p, n) => p + n, 0) * 0.18 +
+            authorSignal * 0.55 +
+            Number(a.s.origin === "personal" && b.s.origin === "personal") * 0.4;
+        } else {
+          score =
+            topic * 6 +
+            claims * 2 +
+            authorSignal * 0.55 +
+            Math.min(12, Math.log1p((a.s.votes ?? 0) + (b.s.votes ?? 0))) * 0.06;
+          score +=
+            kind === "conflict"
+              ? Math.min(5, Math.abs(a.polarity - b.polarity)) * 0.32
+              : Math.min(6, (b.s.created! - a.s.created!) / (365 * 86400)) * 0.13;
+        }
+        out.push({ a: a.s, b: b.s, score });
       }
-      out.push({ a: a.s, b: b.s, score });
     }
   }
   out.sort(
@@ -371,46 +385,63 @@ function parseInsights(
   return out;
 }
 
-export async function mine(
-  api: Zhihu,
-  sources: Source[],
-  progress: (message: string, percent: number) => void,
-) {
-  const insights: Insight[] = [],
-    warnings: string[] = [];
-  const budget = { left: 8 };
-  let batches = 0;
-  for (const kind of ["conflict", "detox", "bridge"] as const) {
-    const pairs = rankedPairs(sources, kind),
-      n = kind === "conflict" ? 3 : 2;
-    const stride = Math.ceil(pairs.length / n);
-    for (let k = 0; k < n && stride; k++) {
-      const subset = pairs.slice(k * stride, (k + 1) * stride);
-      if (!subset.length) continue;
-      progress(
-        "直答剥离" +
-          {
-            conflict: "处境分水岭",
-            detox: "跨年判断边界",
-            bridge: "跨学科机制",
-          }[kind] +
-          " · 批次 " +
-          (batches + 1) +
-          "/7",
-        50 + batches * 6,
-      );
-      const result = await infer(api, kind, subset, 3, budget);
-      insights.push(...result);
-      batches++;
-    }
-    const actual = insights.filter((s) => s.kind === kind).length;
-    if (actual < (kind === "conflict" ? 8 : 6))
-      warnings.push(
-        { conflict: "交锋", detox: "跨年诊断", bridge: "跨脑暗线" }[kind] +
-          "通过证据检查 " +
-          actual +
-          " 组。",
-      );
+type BatchKind = "conflict" | "detox" | "bridge";
+const kinds = ["conflict", "detox", "bridge"] as const;
+const comparisons = { conflict: "同题对读", detox: "新旧对读", bridge: "跨领域对读" };
+
+function excerptPairs(kind: BatchKind, pairs: Pair[], quantity: number) {
+  const items: Insight[] = [];
+  for (const { a, b } of pairs) {
+    const context = a.title + " " + b.title;
+    const qa = groundedQuote(a.text, "", context), qb = groundedQuote(b.text, "", context);
+    if (!qa || !qb || !a.text.includes(qa) || !b.text.includes(qb)) continue;
+    items.push({
+      id: kind + "-" + hash([a.id, b.id, ""].join("|")).slice(0, 14), kind,
+      title: comparisons[kind] + " · " + a.title.slice(0, 22),
+      sources: [a.id, b.id], quotes: [qa, qb],
+      explanation: "原文摘录对照，可打开两篇原帖核对各自的讨论条件。",
+      bias: "本地按主题选取的两篇原帖，样本有限。",
+    });
+    if (items.length === quantity) break;
   }
-  return { insights, warnings };
+  return items;
+}
+
+export async function mine(api: Zhihu, sources: Source[], progress: Progress,
+  startedAt = Date.now(), compact = false) {
+  const fast = compact || sources.length >= 500 || Date.now() - startedAt > 40000;
+  const batches: { kind: BatchKind; pairs: Pair[]; quantity: number }[] = [];
+  for (const kind of kinds) {
+    const pairs = rankedPairs(sources, kind);
+    const stride = Math.ceil(pairs.length / (fast ? 1 : kind === "conflict" ? 3 : 2));
+    for (let i = 0; i < pairs.length; i += stride)
+      batches.push({ kind, pairs: pairs.slice(i, i + stride), quantity: fast ? (kind === "conflict" ? 6 : 4) : 3 });
+  }
+  const budget = { left: fast ? 3 : 8 };
+  let done = 0, modeled = 0, fallback = 0;
+  const groups = await mapLimit(batches, 3, async ({ kind, pairs, quantity }) => {
+    const remaining = startedAt + 105000 - Date.now();
+    let result: Insight[] = [];
+    if (remaining > 0 && !api.signal?.aborted) {
+      const timeout = AbortSignal.timeout(Math.min(26000, remaining));
+      const signal = api.signal ? AbortSignal.any([api.signal, timeout]) : timeout;
+      const worker = new Zhihu(api.uid, api.token, signal);
+      try {
+        result = await untilAbort(infer(worker, kind, pairs, quantity, budget, "",
+          !fast && Date.now() - startedAt < 65000), signal);
+        modeled += result.length;
+      } catch { /* A slow or unavailable model can still yield a local excerpt comparison. */ }
+    }
+    if (!result.length) {
+      result = excerptPairs(kind, pairs, quantity);
+      fallback += result.length;
+    }
+    done++;
+    progress("已整理 " + done + " / " + batches.length + " 组洞察", 72 + 26 * done / batches.length, { stage: "mine" });
+    return result;
+  });
+  const insights = groups.flat();
+  const warnings = fallback ? ["有 " + fallback + " 组采用原文摘录对照，尚未经直答分析。"] : [];
+  if (!insights.length) warnings.push("可配对的原文证据不足，已保留收藏与脑区。");
+  return { insights, warnings, modeled };
 }

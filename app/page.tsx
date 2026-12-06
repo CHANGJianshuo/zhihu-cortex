@@ -1,5 +1,6 @@
 'use client'
 
+import KanshanRunner from '../components/KanshanRunner'
 import {
   useCallback,
   useEffect,
@@ -50,15 +51,17 @@ const views: [BrainView, string][] = [
   ['right', '右脑'],
   ['top', '俯视'],
 ]
-async function api<T>(path: string, body?: unknown): Promise<T> {
+async function api<T>(path: string, body?: unknown, compress = false): Promise<T> {
+  const payload = body === undefined ? undefined : JSON.stringify(body)
+  const gzip = compress && payload && payload.length > 512 * 1024 && typeof CompressionStream !== 'undefined'
   const r = await fetch(
     path,
     body === undefined
       ? { cache: 'no-store' }
       : {
           method: 'POST',
-          headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify(body),
+          headers: { 'Content-Type': 'application/json', ...(gzip ? { 'Content-Encoding': 'gzip' } : {}) },
+          body: gzip ? await new Response(new Blob([payload!]).stream().pipeThrough(new CompressionStream('gzip'))).blob() : payload,
         },
   )
   const result = await r
@@ -67,7 +70,10 @@ async function api<T>(path: string, body?: unknown): Promise<T> {
   if (!r.ok || result.error) throw Error(result.error || '请求失败，请重试。')
   return result as T
 }
-type StreamEvent = {
+type BuildStage = 'fetch' | 'cluster' | 'mine'
+type BuildMeter = { progress: number; loaded: number; total?: number; stage: BuildStage; etaSeconds?: number }
+const emptyMeter: BuildMeter = { progress: 0, loaded: 0, stage: 'fetch' }
+type StreamEvent = Partial<BuildMeter> & {
   message?: string
   error?: string
   graph?: Graph
@@ -145,11 +151,12 @@ export default function Page() {
   }, [theme, themeReady])
 
   const [user, setUser] = useState<User | null>(null),
-    [configured, setConfigured] = useState(false)
+    [configured, setConfigured] = useState(false),
+    [oauthLocked, setOauthLocked] = useState(false)
   const [ready, setReady] = useState(false),
     [savedGraph, setGraph] = useState<Graph | null>(null)
   const [previewGraph, setPreviewGraph] = useState<Graph | null>(null)
-  const chat = useCollectionChat(user?.uid)
+  const chat = useCollectionChat(user?.uid, user?.mode === 'oauth')
   const [botOpen, setBotOpen] = useState(false)
   const [promptRevision, refreshPrompts] = useState(0)
   const [botTarget, setBotTarget] = useState<BotContext | null>(null)
@@ -190,10 +197,13 @@ export default function Page() {
     [quota, setQuota] = useState<Quota[] | null>(null),
     [quotaError, setQuotaError] = useState('')
   const [savedAppId, setSavedAppId] = useState(''), [callbackUrl, setCallbackUrl] = useState('')
+  const [meter, setMeter] = useState<BuildMeter>(emptyMeter)
+  const [buildSeconds, setBuildSeconds] = useState(0)
   const [busy, setBusy] = useState(''),
     [progress, setProgress] = useState(''),
     [error, setError] = useState(''),
     [notice, setNotice] = useState('')
+  const importInput = useRef<HTMLInputElement>(null)
   const stageElement = useRef<HTMLElement>(null)
   const panel = useRef<HTMLDivElement>(null),
     epoch = useRef(0),
@@ -336,19 +346,48 @@ export default function Page() {
     [showOverview],
   )
 
+  useEffect(() => {
+    if (busy !== 'build') return
+    const start = Date.now()
+    const timer = window.setInterval(() => {
+      setBuildSeconds(Math.floor((Date.now() - start) / 1000))
+      setMeter(m => m.etaSeconds === undefined || m.progress === 100 ? m :
+        { ...m, etaSeconds: Math.max(3, m.etaSeconds - 1) })
+    }, 1000)
+    return () => window.clearInterval(timer)
+  }, [busy])
   const build = useCallback(
     async (id: number) => {
+      let completion = '已同步知乎收藏'
+      let savedAt = 0
+      setMeter(emptyMeter)
+      setBuildSeconds(0)
       setProgress('正在同步知乎收藏…')
       setBusy('build')
       setError('')
       await readEvents('/api/build', {}, (event) => {
         if (epoch.current !== id) return
         if (event.message) setProgress(event.message)
+        if (typeof event.progress === 'number') {
+          const percent = event.progress
+          if (percent === 100) {
+            savedAt = performance.now()
+            if (event.message) completion = event.message
+          }
+          setMeter(m => ({
+            progress: percent, loaded: event.loaded ?? m.loaded, total: event.total, stage: event.stage ?? m.stage,
+            etaSeconds: percent === 100 ? 0 : event.etaSeconds === undefined ? m.etaSeconds :
+              m.etaSeconds === undefined ? event.etaSeconds : Math.round(.65 * m.etaSeconds + .35 * event.etaSeconds),
+          }))
+        }
         if (event.graph) {
           loadGraph(event.graph)
-          setNotice('已同步知乎收藏')
+          setNotice(completion)
         }
       })
+      const finishTransition = savedAt + 350 - performance.now()
+      if (savedAt && finishTransition > 0 && epoch.current === id)
+        await new Promise<void>(resolve => window.setTimeout(resolve, finishTransition))
     },
     [loadGraph],
   )
@@ -360,12 +399,13 @@ export default function Page() {
   }
   const restore = useCallback(
     async (id: number) => {
-      const state = await api<{ user: User | null; oauthConfigured: boolean; savedAppId?: string; callbackUrl?: string }>(
+      const state = await api<{ user: User | null; oauthConfigured: boolean; oauthLocked: boolean; savedAppId?: string; callbackUrl?: string }>(
         '/api/session',
       )
       if (epoch.current !== id) return
       setUser(state.user)
       setConfigured(state.oauthConfigured)
+      setOauthLocked(state.oauthLocked)
       setSavedAppId(state.savedAppId ?? '')
       setCallbackUrl(state.callbackUrl ?? '')
       setReady(true)
@@ -452,7 +492,7 @@ export default function Page() {
   }
   function startZhihuLogin() {
     if (!ready || busy) return
-    if (configured) login()
+    if (configured) window.location.assign('/api/auth/zhihu/login')
     else setDialog('oauth')
   }
   function logout() {
@@ -480,6 +520,22 @@ export default function Page() {
     setDialog(null)
     chat.cancel()
     void run('build', () => build(epoch.current))
+  }
+  function importFile(file?: File) {
+    if (!file || user?.mode !== 'oauth') return
+    const id = epoch.current
+    void run('import', async () => {
+      if (file.size > 15 * 1024 * 1024) throw Error('请选择 15 MB 以内的收藏文件')
+      setProgress('正在整理本地收藏…')
+      chat.cancel()
+      const result = await api<{ graph: Graph; importedCount: number }>('/api/import', {
+        content: await file.text(), filename: file.name, graphOwner: user.uid,
+      }, true)
+      if (epoch.current !== id) return
+      loadGraph(result.graph)
+      setDialog(null)
+      setNotice('已成功合入 ' + result.importedCount + ' 篇收藏，脑图大类已重塑')
+    })
   }
   function showQuota() {
     setDialog('quota')
@@ -615,6 +671,8 @@ export default function Page() {
   const total = graph?.sources.length ?? 0
   return (
     <main className="app-shell">
+      {user?.mode === 'oauth' && <input ref={importInput} type="file" hidden accept=".json,.html,.htm,.txt,.md"
+        onChange={e => { const file = e.currentTarget.files?.[0]; e.currentTarget.value = ''; importFile(file) }} />}
       <header className="topbar">
         <div className="brand">
           <Mark />
@@ -718,11 +776,30 @@ export default function Page() {
               </TimelinePosition>
             </div>}
             {busy === 'build' && (
-              <div className="build-overlay" role="status">
-                <div className="building-line" />
+              <section className="build-overlay" aria-label="正在构建知识脑图">
                 <strong>正在构建知识脑图</strong>
+                <div className="build-track" role="progressbar" aria-label="构建进度" aria-valuemin={0} aria-valuemax={100}
+                  aria-valuenow={Math.round(meter.progress)}>
+                  <i style={{ width: meter.progress + '%' }} />
+                  <div className="build-courier" style={{ left: 'clamp(6%, ' + meter.progress + '%, 92%)' }}>
+                    <KanshanRunner size={68} carryingStar />
+                  </div>
+                </div>
+                <div className="build-numbers">
+                  <b>{Math.round(meter.progress)}%</b>
+                  <span>{meter.total !== undefined
+                    ? '已读取 ' + meter.loaded.toLocaleString('zh-CN') + ' / ' + meter.total.toLocaleString('zh-CN') + ' 篇'
+                    : meter.loaded ? '已读取 ' + meter.loaded.toLocaleString('zh-CN') + ' 篇' : '正在探测收藏规模…'}</span>
+                </div>
+                <ol className="build-stages">{(['fetch', 'cluster', 'mine'] as const).map((stage, index) =>
+                  <li key={stage} aria-current={meter.stage === stage ? 'step' : undefined}>
+                    {['① 全量读取收藏', '② 聚类专属脑区', '③ 提炼分歧洞察'][index]}
+                  </li>)}</ol>
                 <span>{progress}</span>
-              </div>
+                <b className="build-eta">{meter.progress === 100 ? '已保存' : buildSeconds >= 2 && meter.etaSeconds !== undefined
+                  ? '预计还需约 ' + meter.etaSeconds + ' 秒' : '预计约 40–90 秒完成'}</b>
+                <p>支持 5,000+ 篇收藏全量读取，目标用时 1–2 分钟。刘看山正奋力搬运你的知识星光，请耐心等待～</p>
+              </section>
             )}
           </div>
           {stage === 'brain' && <div className="stage-bottom">
@@ -915,7 +992,8 @@ export default function Page() {
                 onPost={id => onSelect(id,'node',true)} onLocate={locatePost}
                 onAsk={() => openKanshanFor(panelContext)}/>
             ) : lens === 'all' ? (
-              <OverviewPanel theme={theme} atlas={atlas} onNode={id => onSelect(id,'cluster',true)}
+              <OverviewPanel theme={theme} atlas={atlas}
+                importActions={user?.mode === 'oauth' && personal < 300 ? { personal, busy: !!busy, sync, choose: () => importInput.current?.click() } : undefined} onNode={id => onSelect(id,'cluster',true)}
                 onPost={id => onSelect(id,'node',true)} onLocate={locatePost}/>
             ) : list.length ? (
               <section className="insight-overview" aria-label="洞察列表">
@@ -1047,6 +1125,13 @@ export default function Page() {
                 </div>
               </div>
               {user?.headline && <p>{user.headline}</p>}
+              {user?.mode === 'oauth' && <div className="major-card">
+                <strong>{graph?.favlists ? '接口返回 ' + graph.favlists.filter(f => f.isPublic !== false).length + ' 个公开收藏夹 · ' : ''}共 {personal} 篇个人收藏</strong>
+                <p>知乎开放平台仅返回公开收藏夹。私密收藏夹可在知乎设为公开后点「增量同步」，也可直接导入本地书签，无需公开。</p>
+                <button className="btn" disabled={!!busy} onClick={() => importInput.current?.click()}>导入本地收藏文件（JSON / HTML）</button>
+                {busy === 'import' && <p role="status">{progress}</p>}
+                {error && <p className="inline-error" role="alert">{error}</p>}
+              </div>}
               <div className="drawer-buttons">
                 <button onClick={sync} disabled={!!busy}>
                   <Icon name="rotate" />
@@ -1054,9 +1139,10 @@ export default function Page() {
                 </button>
                 <button onClick={() => { setDialog(null); startZhihuLogin() }} disabled={!!busy}>
                   <Icon name="key" />
-                  使用知乎账号登录
+                  切换 / 使用其他知乎账号登录
                 </button>
-                {configured && <button className="link-control" onClick={() => setDialog('oauth')} disabled={!!busy}>配置应用凭证</button>}
+                <p className="muted-note" style={{ fontSize: 12, opacity: 0.75, margin: '4px 0 0' }}>跳转知乎授权页后，点击右上角「切换账号」即可登录其他知乎账号。</p>
+                {configured && !oauthLocked && <button className="link-control" onClick={() => setDialog('oauth')} disabled={!!busy}>配置应用凭证</button>}
                 <button onClick={logout} disabled={!!busy}>
                   <Icon name="logout" />
                   退出当前会话

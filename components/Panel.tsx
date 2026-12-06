@@ -427,24 +427,11 @@ export function atlasOverview(sources: Source[], sites: Map<string, Site>) {
     }
   }
   const bySize = (a: AtlasNode, b: AtlasNode) =>
-    b.posts.length - a.posts.length || a.site.label.localeCompare(b.site.label, 'zh-CN')
+    b.saved - a.saved || b.posts.length - a.posts.length || a.site.label.localeCompare(b.site.label, 'zh-CN')
   regions.sort(bySize)
   for (const node of regions) node.children.sort(bySize)
-  return { regions, nodes, ranked, sites }
-}
-
-const domainRoles: Record<string, string> = {
-  模型与学习: '关注机器学习、模型能力与算法推理',
-  工程与计算: '记录软件设计、计算工具与工程实践',
-  研究与方法: '梳理研究问题、证据与学术方法',
-  自然与实验: '探讨自然现象、生命科学与实验发现',
-  市场与资本: '观察市场变化、投资判断与资源配置',
-  劳动与组织: '讨论职业选择、工作经验与组织协作',
-  教育与流动: '记录学习路径、教育选择与个人成长',
-  历史与制度: '从史料、法律与制度理解社会变迁',
-  心理与选择: '探讨人际关系、心理活动与生活选择',
-  经验与观察: '汇集作息、身体感受与日常生活观察',
-  实操与技艺: '沉淀动手练习、操作方法与技艺经验',
+  const active = regions.filter(r => !r.site.relay)
+  return { regions: active.length ? active : regions, nodes, ranked, sites }
 }
 
 function location(site: Site, full = false) {
@@ -457,14 +444,13 @@ function nodeSummary(node: AtlasNode) {
   const { site, children } = node
   if (site.level === 2)
     return '「' + site.cluster?.label + '」下的专题，收录围绕「' + site.label + '」的回答与讨论。'
-  const topics = children
+  const relevant = node.saved ? children.filter(c => c.saved) : children
+  const topics = relevant
     .slice(0, 2)
     .map((c) => '「' + c.site.label + '」')
     .join('、')
-  const coverage = children.length > 2 ? topics + '等 ' + children.length + ' 个子话题' : topics
-  return (
-    (domainRoles[site.domain ?? ''] ?? '汇集这一领域的原帖与经验') + '，重点讨论' + coverage + '。'
-  )
+  return (node.saved ? '你的收藏涉及' : '社区补充涉及') + topics +
+    (relevant.length > 2 ? '等 ' + relevant.length + ' 个话题。' : '。')
 }
 
 type ReaderProps = {
@@ -514,7 +500,7 @@ function RankedAnswers({
   )
 }
 
-export function OverviewPanel({ atlas, onNode, onPost, onLocate, theme = 'light' }: ReaderProps & { theme?: Theme }) {
+export function OverviewPanel({ atlas, onNode, onPost, onLocate, theme = 'light', importActions }: ReaderProps & { theme?: Theme; importActions?: { personal: number; busy: boolean; sync: () => void; choose: () => void } }) {
   const important = useRef<HTMLHeadingElement>(null)
   return (
     <section className="atlas-overview">
@@ -529,6 +515,12 @@ export function OverviewPanel({ atlas, onNode, onPost, onLocate, theme = 'light'
           </button>
         )}
       </header>
+      {importActions && <aside className="major-card">
+        <strong>还有收藏没显示？</strong>
+        <p>当前脑图有 {importActions.personal} 篇个人收藏。知乎官方接口仅开放「公开」收藏夹，私密收藏可从本地文件导入。</p>
+        <button className="link-control" disabled={importActions.busy} onClick={importActions.sync}>设为公开后重新同步</button>
+        <button className="link-control" disabled={importActions.busy} onClick={importActions.choose}>导入本地收藏 JSON/HTML</button>
+      </aside>}
       {atlas.regions.length ? (
         atlas.regions.map((node) => (
           <article className="major-card" key={node.site.id}>

@@ -793,7 +793,7 @@ export class CortexPainter {
       }
       ctx.beginPath()
       circle(ctx, p.x, p.y, radius)
-      if (site.level === 1) this.star(p.x, p.y, dark ? 24 : 26, color)
+      if (site.level === 1 && !site.relay) this.star(p.x, p.y, dark ? 24 : 26, color)
       ctx.fillStyle = color
       ctx.shadowColor = color
       ctx.shadowBlur = dark ? 0 : site.level === 1 ? 6 : 3
@@ -896,6 +896,7 @@ export class CortexPainter {
     for (const m of scene.sites) {
       const { site, p } = m
       if (
+        (site.level === 1 && site.relay) ||
         !m.title ||
         !m.eligible ||
         m.temporal <= 0.01 ||

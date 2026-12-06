@@ -1,8 +1,9 @@
 'use client'
 
-import { useEffect, useRef, useState, type CSSProperties, type PointerEvent as ReactPointer } from 'react'
+import { useEffect, useRef, useState, type PointerEvent as ReactPointer } from 'react'
 import CopilotChat, { type CollectionChat } from './CopilotChat'
 import { Icon } from './Icon'
+import KanshanRunner from './KanshanRunner'
 import KanshanButton from './KanshanButton'
 import type { ChatTurn } from '../lib/types'
 
@@ -179,9 +180,8 @@ export default function KanshanBot({
   const [dismissed, setDismissed] = useState('')
   const [dragging, setDragging] = useState(false)
   const [landed, setLanded] = useState(false)
-  const [tilt, setTilt] = useState(0)
+  const [runningLeft, setRunningLeft] = useState(false)
   const [fresh, setFresh] = useState(false)
-  const swingTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const landTimer = useRef<ReturnType<typeof setTimeout> | undefined>(undefined)
   const pendingKey = useRef<number | undefined>(undefined)
   const last = chat.turns.at(-1)
@@ -197,7 +197,7 @@ export default function KanshanBot({
   }, [chat.pending, last?.key, last?.result])
   const position = useRef<Point | null>(null)
   const badge = useRef<HTMLButtonElement>(null)
-  const drag = useRef<{ id: number; start: Point; origin: Point; moved: boolean; lastX: number; time: number; animate: boolean } | null>(null)
+  const drag = useRef<{ id: number; start: Point; origin: Point; moved: boolean; lastX: number; animate: boolean } | null>(null)
   const ignoreClick = useRef(false)
   const guide = guideFor(context)
   const key = JSON.stringify([context.kind, context.id ?? context.label])
@@ -223,7 +223,6 @@ export default function KanshanBot({
     window.addEventListener('resize', resize)
     return () => {
       window.removeEventListener('resize', resize)
-      clearTimeout(swingTimer.current)
       clearTimeout(landTimer.current)
     }
   }, [])
@@ -246,7 +245,6 @@ export default function KanshanBot({
       origin: pos,
       moved: false,
       lastX: e.clientX,
-      time: e.timeStamp,
       animate: !window.matchMedia('(prefers-reduced-motion: reduce)').matches,
     }
     clearTimeout(landTimer.current)
@@ -261,14 +259,8 @@ export default function KanshanBot({
     if (!d.moved && Math.hypot(dx, dy) < 5) return
     d.moved = true
     setDragging(true)
-    if (d.animate) {
-      const dt = Math.max(8, e.timeStamp - d.time || 16)
-      setTilt(clamp((e.clientX - d.lastX) * 16 / dt * 0.55, -15, 15))
-      clearTimeout(swingTimer.current)
-      swingTimer.current = setTimeout(() => setTilt(0), 85)
-    }
+    if (e.clientX !== d.lastX) setRunningLeft(e.clientX < d.lastX)
     d.lastX = e.clientX
-    d.time = e.timeStamp
     const next = clampAnchor({ x: d.origin.x + dx, y: d.origin.y + dy }, view)
     position.current = next
     setPos(next)
@@ -278,8 +270,6 @@ export default function KanshanBot({
     if (!d || d.id !== e.pointerId) return
     if (d.moved) {
       ignoreClick.current = true
-      clearTimeout(swingTimer.current)
-      setTilt(0)
       setDragging(false)
       if (d.animate) {
         setLanded(true)
@@ -330,10 +320,12 @@ export default function KanshanBot({
           ignoreClick.current = false
         }}
       >
-        <span className="kanshan-motion" style={{ '--kanshan-tilt': tilt + 'deg' } as CSSProperties}>
-          <img className="kanshan-standing" src="/kanshan-2d-full.png" alt="" draggable={false}
-            style={{ transform: !pos || !view || pos.x > view.width * 0.5 ? 'scaleX(-1)' : 'scaleX(1)' }} />
-        </span>
+        {dragging || chat.pending
+          ? <KanshanRunner size={64} flip={runningLeft} carryingStar={chat.pending} />
+          : <span className="kanshan-motion">
+              <img className="kanshan-standing" src="/kanshan-2d-full.png" alt="" draggable={false}
+                style={{ transform: !pos || !view || pos.x > view.width * 0.5 ? 'scaleX(-1)' : 'scaleX(1)' }} />
+            </span>}
         {chat.pending && <span className="kanshan-thinking" aria-hidden="true">···</span>}
         <span className="kanshan-name">问问看山</span>
       </button>
@@ -341,7 +333,7 @@ export default function KanshanBot({
         <section className="bot-window" data-dragging={dragging} aria-label="知乎智能助手刘看山" role="dialog" style={geometry}>
           <header className="bot-head" {...handlers}>
             <span className="bot-head-avatar" data-pending={chat.pending} data-fresh={fresh} data-ready={enabled}>
-              <img src="/kanshan-2d-avatar.png" width={34} height={34} alt="" draggable={false} />
+              {chat.pending ? <KanshanRunner size={34} carryingStar className="ks-trot" /> : <img src="/kanshan-2d-avatar.png" width={34} height={34} alt="" draggable={false} />}
             </span>
             <div>
               <strong>刘看山</strong>

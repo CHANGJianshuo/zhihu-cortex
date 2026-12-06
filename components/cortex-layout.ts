@@ -18,6 +18,7 @@ import {
   normalize,
   type Chart,
 } from './connectome-surface'
+import { pivot, posteriorPoint } from './anatomy/model'
 import { neuralTracts, insightTract } from './connectome-tracts'
 
 export type TargetKind = 'node' | 'cluster' | 'insight'
@@ -69,95 +70,48 @@ export function curvePoint(p: Fiber['controls'], t: number): Vec {
       t * t * t * p[3][k],
   ) as Vec
 }
-type PosteriorDomain = typeof brainstemDomain | typeof cerebellumDomain
-const dailyTopic = /睡懒觉|睡眠|作息|饮食|日常|身体|健康|精力|观察/
-const dailyContext = /情绪|上班|通勤|起居|生活习惯/
-const practicalTopic =
-  /实操|技艺|手工|手艺|工艺|烘焙|烹饪|练习|维修|制作|编织|雕刻|做饭|饺子|馒头/
-const marketTopic = /超市|消费|购物|市场|房[地产价屋租子]|租房|零售|古董/
-type Assignment = { domain: PosteriorDomain; topic: string }
-
-// Partition once, before the time and origin filters. Only display membership changes.
-function posteriorAssignments(sources: Source[]) {
-  const assigned = new Map<string, Assignment>()
-  const ordered = [...sources].sort(
-    (a, b) => sourceSeed(a.id) - sourceSeed(b.id) || a.id.localeCompare(b.id),
-  )
-  const minimum = Math.min(8, Math.floor(sources.length / 2))
-  // Reserve the other locus's minimum even when every topic matches the first.
-  const capacity = Math.min(60, sources.length - minimum)
-  for (const domain of [brainstemDomain, cerebellumDomain]) {
-    const stem = domain === brainstemDomain
-    const primary = stem ? dailyTopic : practicalTopic
-    const topicLimit = stem ? 3 : 2
-    const floor = stem ? Math.min(8, Math.ceil(sources.length / 2)) : minimum
-    const groups = new Map<string, { score: number; members: Source[] }>()
-    for (const source of ordered) {
-      if (assigned.has(source.id)) continue
-      const topic = source.cluster
-      const name = topic.split(' · ').pop() ?? topic
-      const score = primary.test(name)
-        ? 3
-        : stem && dailyContext.test(name)
-          ? 2
-          : !stem && source.region === domain.region
-            ? 1
-            : 0
-      if (!score) continue
-      const group = groups.get(topic) ?? { score, members: [] }
-      group.members.push(source)
-      groups.set(topic, group)
-    }
-    const ranked = [...groups.entries()].sort(
-      ([a, x], [b, y]) =>
-        y.score - x.score ||
-        y.members.length - x.members.length ||
-        a.localeCompare(b, 'zh-CN'),
-    )
-    let chosen = ranked.slice(0, topicLimit)
-    if (
-      chosen.length === topicLimit &&
-      chosen.reduce((n, [, g]) => n + g.members.length, 0) < floor
-    )
-      chosen = chosen.slice(0, -1) // Keep a topic slot for the small-graph fallback.
-    for (const [, g] of chosen)
-      g.members.sort(
-        (a, b) => Number(primary.test(b.title)) - Number(primary.test(a.title)),
-      )
-    let count = 0
-    // Round-robin keeps one large topic from consuming the entire anatomical surface.
-    for (
-      let i = 0;
-      count < capacity && chosen.some(([, g]) => i < g.members.length);
-      i++
-    ) {
-      for (const [topic, g] of chosen) {
-        if (i >= g.members.length || count >= capacity) continue
-        assigned.set(g.members[i].id, { domain, topic })
-        count++
-      }
-    }
-    if (count < floor) {
-      const remaining = ordered.filter((s) => !assigned.has(s.id))
-      remaining.sort(
-        (a, b) => Number(primary.test(b.title)) - Number(primary.test(a.title)),
-      )
-      const fallback = remaining.slice(0, floor - count)
-      const topic =
-        new Set(fallback.map((s) => s.cluster)).size === 1
-          ? fallback[0].cluster
-          : domain.name
-      for (const s of fallback) assigned.set(s.id, { domain, topic })
-    }
-  }
-  return assigned
+function regionOf(source: Source) {
+  const key = source.region ?? source.cluster
+  return domainOf(key)?.region ?? key
 }
 
-function corticalRegion(source: Source) {
-  const region = source.region ?? source.cluster
-  if (region === brainstemDomain.region || region === cerebellumDomain.region)
-    return marketTopic.test(source.cluster) ? '市场与资本' : '心理与选择'
-  return region
+// Dense patches sample the same anatomical surfaces directly. Looking up the
+// nearest MRI strand separately for thousands of adjacent posts stalls picking.
+function densePosition(chart: Chart, uv: { u: number; v: number }, depth: number) {
+  const { side, locus } = chart, { u, v } = uv
+  let p: Vec
+  let center: Vec = [side * pivot, 0, 0]
+  if (locus === 'brainstem') {
+    p = posteriorPoint(2, (1 - u) / 2, v)
+    const opposite = posteriorPoint(2, (1 - u) / 2, v + .5)
+    center = [(p[0] + opposite[0]) / 2, p[1], (p[2] + opposite[2]) / 2]
+  } else if (locus === 'cerebellum') {
+    p = posteriorPoint(side < 0 ? 0 : 1, (u + 1) / 2, .75 - v)
+    center = [side * .42, -.56, -.78]
+  } else p = surface(u, v, side)
+  const normal = normalize([p[0] - center[0], p[1] - center[1], p[2] - center[2]])
+  for (let k = 0; k < 3; k++) p[k] = center[k] + (p[k] - center[k]) * depth
+  return { side, locus, u, v, depth, p, normal, tangent: normalize([normal[2], 0, -normal[0]]) }
+}
+
+function denseTracts(sites: Site[], personalOnly: boolean) {
+  const members = new Map<Site, Site[]>()
+  for (const s of sites) {
+    if (s.kind !== 'node' || !s.cluster || (personalOnly && !s.personal)) continue
+    const group = members.get(s.cluster)
+    if (group) group.push(s)
+    else members.set(s.cluster, [s])
+  }
+  // One representative per patch retains the inter-region anatomical tracts.
+  const fibers = neuralTracts([...members.values()].map(group => group[0]), false)
+  for (const [topic, group] of members) {
+    for (let i = 1; i < group.length; i++) {
+      const to = group[i], from = i < 4 ? topic : group[Math.floor((i - 1) / 3)]
+      const middle: Vec = [(to.p[0] + from.p[0]) / 2, (to.p[1] + from.p[1]) / 2, (to.p[2] + from.p[2]) / 2]
+      fibers.push({ kind: 'dendrite', from, to, controls: [from.p, from.p, middle, to.p] })
+    }
+  }
+  return fibers
 }
 
 // The offline preview has no article content. Spread illustrative bridges
@@ -197,50 +151,31 @@ function buildLayout(
   ]
   const groups = charts.map(() => new Map<string, Map<string, Source[]>>())
   const sources = graph?.sources ?? []
-  const routed = posteriorAssignments(sources)
-  const cbTopics = [
-    ...new Set(
-      [...routed.values()]
-        .filter((a) => a.domain === cerebellumDomain)
-        .map((a) => a.topic),
-    ),
-  ].sort()
-  // A single topic still occupies both cerebellar wings. Source order can
-  // change on refresh, so split the stable IDs rather than the input array.
-  const rightWing = new Set(
-    cbTopics.length === 1
-      ? [...routed]
-          .filter(([, a]) => a.domain === cerebellumDomain)
-          .map(([id]) => id)
-          .sort()
-          .filter((_, i) => i % 2 === 1)
-      : [],
-  )
+  let dense = sources.length > 2500
+  const personalByRegion = new Map<string, number>()
+  let savedCount = 0
   for (const src of sources) {
-    const posterior = routed.get(src.id)
-    const region = posterior?.domain.region ?? corticalRegion(src)
-    const topic = posterior?.topic ?? src.cluster
-    const side = domainOf(region)?.side ?? src.side
-    const part =
-      posterior?.domain === brainstemDomain
-        ? 4
-        : posterior
-          ? 2 +
-            (cbTopics.length === 1
-              ? Number(rightWing.has(src.id))
-              : cbTopics.indexOf(topic) % 2)
-          : side === 'left'
-            ? 0
-            : 1
+    const region = regionOf(src)
+    const topic = src.cluster
+    const domain = domainOf(region)
+    if (src.origin === 'personal') {
+      savedCount++
+      personalByRegion.set(region, (personalByRegion.get(region) ?? 0) + 1)
+    }
+    const part = domain?.locus === 'brainstem' ? 4 : domain?.locus === 'cerebellum'
+      ? 2 + sourceSeed(topic) % 2 : (domain?.side ?? src.side) === 'left' ? 0 : 1
     const topics = groups[part].get(region) ?? new Map<string, Source[]>()
     groups[part].set(region, topics)
     const members = topics.get(topic)
-    if (members) members.push(src)
-    else topics.set(topic, [src])
+    if (members) {
+      members.push(src)
+      if (members.length > 250) dense = true
+    } else topics.set(topic, [src])
   }
+  const locate = dense ? densePosition : position
   const reserved = new Set(domains.map((d) => d.region))
   for (const s of sources) {
-    reserved.add(corticalRegion(s))
+    reserved.add(regionOf(s))
     reserved.add(s.id)
   }
   for (const i of graph?.insights ?? []) reserved.add(i.id)
@@ -340,10 +275,12 @@ function buildLayout(
       let hub = byId.get(id)
       if (!hub) {
         hub = {
-          ...position(chart, anchor, 0.52),
+          ...locate(chart, anchor, 0.52),
           id,
           domain,
-          label: domainOf(domain)?.name ?? domain,
+          label: graph?.regionLabels?.[domain] ?? domainOf(domain)?.name ?? domain,
+          personal: personalByRegion.has(domain),
+          relay: savedCount >= 3 && !personalByRegion.has(domain),
           kind: 'cluster',
           level: 1,
           p:
@@ -387,7 +324,7 @@ function buildLayout(
         }
         const depth = 0.66 + 0.12 * seed
         const topic: Site = {
-          ...position(chart, center, depth),
+          ...locate(chart, center, depth),
           id: availableId(name, JSON.stringify(['topic', hub.id, name])),
           label: posts.length ? name : '',
           relay: !posts.length,
@@ -423,7 +360,7 @@ function buildLayout(
               ? floor + (0.8799 - floor) * noise
               : 0.89 + 0.12 * (0.76 * fold + 0.24 * noise)
           register({
-            ...position(chart, group[j], radial),
+            ...locate(chart, group[j], radial),
             id,
             label: src?.title ?? '',
             kind: 'node',
@@ -438,15 +375,16 @@ function buildLayout(
       })
     })
   }
-  separateAnswers(sites.filter((s) => s.kind === 'node'))
-  const fibers = neuralTracts(sites, false),
-    personalFibers = neuralTracts(sites, true)
+  if (!dense) separateAnswers(sites.filter((s) => s.kind === 'node'))
+  const tracts = dense ? denseTracts : neuralTracts
+  const fibers = tracts(sites, false),
+    personalFibers = tracts(sites, true)
   const hasRelays = sites.some((s) => s.relay)
   // Padding can become a parent in the anatomical tree. Reconnect real
   // answers through real parents for the foreground of a padded account.
   const activeFibers =
     graph && hasRelays
-      ? neuralTracts(
+      ? tracts(
           sites.filter((s) => !s.relay),
           false,
         )

@@ -426,27 +426,6 @@ svg {
   font-size: 12px;
   color: var(--muted);
 }
-.building-line {
-  width: 80px;
-  height: 2px;
-  display: block;
-  background: var(--line);
-  overflow: hidden;
-  margin-bottom: 6px;
-}
-.building-line:after {
-  content: '';
-  display: block;
-  width: 30%;
-  height: 100%;
-  background: var(--blue);
-  animation: scan 1.4s ease-in-out infinite alternate;
-}
-@keyframes scan {
-  to {
-    transform: translateX(220%);
-  }
-}
 .stage-bottom {
   margin: 0 var(--stage-gutter) clamp(16px, 2.8vh, 34px);
   flex: none;
@@ -2353,14 +2332,6 @@ svg {
   .kanshan-name, .kanshan-action img, .bot-mini { transition: transform 160ms ease-out; }
   .kanshan-badge:hover .kanshan-motion { animation: none; transform: translateY(-5px) scale(1.05); }
   .kanshan-badge:hover .kanshan-name { transform: translate(-50%, -1px) scale(1.04); }
-  .kanshan-badge[data-thinking='true'] .kanshan-motion { animation: kanshan-think 1.8s ease-in-out infinite; }
-  .kanshan-badge[data-dragging='true'] .kanshan-motion {
-    animation: none;
-    transform: translateY(-8px) rotate(var(--kanshan-tilt)) scale(1.08);
-    transform-origin: 50% 25%;
-  }
-  .kanshan-badge[data-dragging='true'] img { filter: drop-shadow(0 16px 26px rgba(15, 23, 42, 0.28)); }
-  [data-theme='dark'] .kanshan-badge[data-dragging='true'] img { filter: drop-shadow(0 16px 26px rgba(0, 0, 0, 0.68)); }
   .kanshan-badge[data-landed='true'] .kanshan-motion { animation: kanshan-land 340ms ease-out; }
   .bot-window, .bot-tip { animation: kanshan-enter 200ms cubic-bezier(.2,.8,.3,1.15); }
   .bot-window[data-dragging='true'] { transform: scale(1.008); box-shadow: 0 15px 38px rgba(16, 31, 56, 0.24); }
@@ -2375,7 +2346,6 @@ svg {
     animation: kanshan-orbit 1.6s linear infinite;
   }
   .bot-head-avatar:hover img, .bot-head-avatar[data-fresh='true'] img { animation: kanshan-nod 420ms ease-out; }
-  .bot-head-avatar[data-pending='true'] img, .bot-mini[data-pending='true'] { animation: kanshan-think 1.5s ease-in-out infinite; }
   .bot-reply[data-complete='true'] { animation: reply-appear 180ms ease-out; }
   .bot-reply:hover .bot-mini:not([data-pending='true']) { transform: translateY(-2px) rotate(-5deg); }
   .kanshan-action:is(:hover,:focus-visible) img { transform: translateY(-1px) rotate(-9deg) scale(1.12); }
@@ -2385,7 +2355,6 @@ svg {
 }
 @keyframes kanshan-float-idle { 50% { transform: translateY(-3.5px); filter: drop-shadow(0 2px 3px rgba(15,23,42,.10)); } }
 @keyframes kanshan-land { 0% { transform: scale(1.08,.90); } 48% { transform: translateY(-2px) scale(.96,1.04); } 100% { transform: none; } }
-@keyframes kanshan-think { 0%,100% { transform: rotate(-7deg); } 50% { transform: translateY(-2px) rotate(7deg); } }
 @keyframes kanshan-nod { 32% { transform: translateY(-2px) rotate(-8deg) scale(1.06); } 68% { transform: rotate(4deg); } }
 @keyframes kanshan-breathe { 50% { opacity: .65; } }
 @keyframes kanshan-orbit { to { transform: rotate(360deg); } }
@@ -2414,4 +2383,44 @@ svg {
   .river-tools span {
     width: 100%;
   }
+}
+
+.build-overlay { width: min(410px, 91%); padding: 22px; gap: 8px; border-radius: 16px; }
+.build-track { position: relative; width: 100%; height: 10px; margin-top: 58px; background: var(--line); border-radius: 99px; }
+.build-track > i { display: block; height: 100%; border-radius: inherit; background: linear-gradient(90deg,#4889fa,#48b7ca); box-shadow: 0 0 9px #499de86b; transition: width .35s ease-out; }
+.build-courier { position: absolute; bottom: 4px; transform: translateX(-50%); transition: left .35s ease-out; }
+.build-numbers { display: flex; justify-content: space-between; align-items: baseline; width: 100%; font-variant-numeric: tabular-nums; }
+.build-numbers b { color: var(--link); font: 700 22px var(--mono); }
+.build-stages { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px; padding: 0; margin: 4px 0; list-style: none; }
+.build-stages li { padding: 3px 7px; border-radius: 12px; color: var(--muted); font-size: 11px; }
+.build-stages li[aria-current] { background: var(--active); color: var(--link); font-weight: 700; }
+.build-eta { font-size: 13px; font-variant-numeric: tabular-nums; }
+.build-overlay p { margin: 0; font-size: 12px; line-height: 1.6; color: var(--muted); }
+.ks-runner { display: block; overflow: visible; pointer-events: none; --stride: .44s; }
+.ks-runner.ks-trot { --stride: .56s; }
+.ks-star { filter: drop-shadow(0 0 2px #ffd650); }
+.ks-leg-front, .ks-leg-back, .ks-arm-front, .ks-arm-back { paint-order: stroke fill; filter: drop-shadow(0 0 .8px #b6c7db); }
+.ks-dust { opacity: .45; }
+@media (prefers-reduced-motion: no-preference) {
+  .ks-runner .ks-torso { transform-origin: 66px 84px; animation: ks-bounce calc(var(--stride) / 2) ease-in-out infinite; }
+  .ks-leg-front { transform-origin: 60px 96px; animation: ks-stride var(--stride) ease-in-out infinite; }
+  .ks-leg-back { transform-origin: 76px 96px; animation: ks-stride var(--stride) ease-in-out infinite; animation-delay: calc(var(--stride) / -2); }
+  .ks-arm-front { transform-origin: 56px 68px; animation: ks-pump var(--stride) ease-in-out infinite; }
+  .ks-arm-back { --backswing: 44deg; transform-origin: 90px 68px; animation: ks-pump var(--stride) ease-in-out infinite; animation-delay: calc(var(--stride) / -2); }
+  .ks-tail { transform-origin: 44px 87px; animation: ks-wag var(--stride) ease-in-out infinite; }
+  .ks-ears { transform-origin: 75px 36px; animation: ks-flop calc(var(--stride) / 2) ease-in-out infinite; }
+  .ks-dust { animation: ks-puff var(--stride) ease-out infinite; }
+  .ks-dust-one { transform-origin: 26px 116px; }
+  .ks-dust-two { transform-origin: 15px 109px; animation-delay: calc(var(--stride) / -2); }
+}
+@keyframes ks-stride { 0%,100% { transform: rotate(-54deg); } 25% { transform: translateY(-3px) rotate(-6deg); } 50% { transform: rotate(50deg); } 75% { transform: translateY(-5px) rotate(8deg); } }
+@keyframes ks-pump { 0%,100% { transform: rotate(var(--backswing, 48deg)); } 50% { transform: rotate(-56deg); } }
+@keyframes ks-bounce { 0%,100% { transform: translateY(2px) rotate(8deg); } 50% { transform: translateY(-6px) rotate(8deg); } }
+@keyframes ks-wag { 0%,100% { transform: rotate(-16deg); } 50% { transform: rotate(18deg); } }
+@keyframes ks-flop { 0%,100% { transform: rotate(5deg); } 50% { transform: rotate(-7deg); } }
+@keyframes ks-puff { from { opacity: .9; transform: translate(8px,2px) scale(.4); } to { opacity: 0; transform: translate(-9px,-4px) scale(1.35); } }
+@media (prefers-reduced-motion: reduce) {
+  .build-track > i, .build-courier { transition: none; }
+  .ks-leg-front { transform-origin: 60px 96px; transform: rotate(-28deg); }
+  .ks-leg-back { transform-origin: 76px 96px; transform: rotate(24deg); }
 }

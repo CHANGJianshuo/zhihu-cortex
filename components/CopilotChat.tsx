@@ -1,8 +1,9 @@
 'use client'
 
+import KanshanRunner from './KanshanRunner'
 import { useEffect, useRef, useState } from 'react'
 import { advisorSources, previewCitations } from '../lib/qa-retrieval'
-import type { ChatAnswer, ChatTurn, Graph } from '../lib/types'
+import type { ChatAnswer, ChatTurn, Graph, Source } from '../lib/types'
 
 const memoryKey = (uid: string) => 'zhicortex_kanshan_chat_' + uid
 export function readMemory(storage: Storage, uid: string): ChatTurn[] {
@@ -61,7 +62,7 @@ function withoutTurn(turns: ChatTurn[], key: number) {
 }
 
 type Marker = ReturnType<typeof previewCitations>[number]
-export function useCollectionChat(uid: string | undefined) {
+export function useCollectionChat(uid: string | undefined, oauth = false) {
   const [memory, setMemory] = useState<{ owner?: string; turns: ChatTurn[] }>({ turns: [] })
   const [markers, setMarkers] = useState<Marker[]>([])
   const [focused, setFocused] = useState<string>()
@@ -203,20 +204,28 @@ export function useCollectionChat(uid: string | undefined) {
     setPending(true)
     setMemory({ owner: uid, turns: [...turns, { key, question: q }] })
     try {
+      const fallbackSources = oauth ? [...new Set([
+        ...candidates,
+        ...graph.sources.filter(s => s.id === focusId || anchorIds.includes(s.id)),
+        ...graph.sources.filter(s => s.origin === 'personal'),
+        ...graph.sources,
+      ])].slice(0, 60).map(({ id, url, title, text, author, headline, badge, origin, side, region, cluster, votes, created, edited, saved }) =>
+        ({ id, url, title, text: text.slice(0, 900), author, headline, badge, origin, side, region, cluster, votes, created, edited, saved })) : undefined
       const response = await fetch('/api/ask', {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
         signal: controller.signal,
-        body: JSON.stringify({ question: q, focusId, anchorIds, topic, history }),
+        body: JSON.stringify({ question: q, focusId, anchorIds, topic, history, graphOwner: uid, fallbackSources }),
       })
       const {
         graph: updated,
+        additionalSources = [],
         error,
         ...result
-      } = (await response.json()) as ChatAnswer & { graph?: Graph; error?: string }
+      } = (await response.json()) as ChatAnswer & { graph?: Graph; additionalSources?: Source[]; error?: string }
       if (!response.ok || error) throw Error(error || '提问未完成，请重试。')
       if (request.current !== controller || owner.current !== uid) return
-      const byId = new Map([...turns.flatMap(t => t.evidence ?? []), ...graph.sources, ...(updated?.sources ?? [])].map(s => [s.id, s]))
+      const byId = new Map([...turns.flatMap(t => t.evidence ?? []), ...graph.sources, ...(updated?.sources ?? []), ...additionalSources].map(s => [s.id, s]))
       const evidence = result.citations.flatMap(c => {
         const source = byId.get(c.id)
         return source ? [source] : []
@@ -367,7 +376,8 @@ export default function CopilotChat({
           <article className="bot-turn" key={t.key}>
             <p className="bot-question">{t.question}</p>
             <div className="bot-reply" data-complete={!!t.result}>
-              <img className="bot-mini" data-pending={!t.result && !t.error} src="/kanshan-2d-avatar.png" alt="" draggable={false} />
+              {!t.result && !t.error && chat.pending ? <KanshanRunner size={34} carryingStar className="ks-trot" /> :
+                <img className="bot-mini" src="/kanshan-2d-avatar.png" alt="" draggable={false} />}
               <div>
                 {t.result ? (
                   <>

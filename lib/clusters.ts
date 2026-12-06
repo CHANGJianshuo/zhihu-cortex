@@ -1,4 +1,5 @@
 import type { Source } from "./types";
+import { domains, domainOf } from "./domains";
 import { hash } from "./zhihu";
 import { staleness } from "./corpus";
 
@@ -13,35 +14,7 @@ const common = new Set(
 );
 // Recognize multiword concepts split by ICU (e.g. 机器 / 学习). A label
 // may be used only if its phrase actually occurs in the member documents.
-const phrases =
-  "机器学习 强化学习 大模型 语言模型 人工智能 AI编程 提示词 开源模型 深度学习 神经网络 学习率 训练数据 深度神经网络 数学猜想 数学证明 数学建模 数学博士 数学竞赛 计算机专业 计算机科学 计算机网络 计算机学院 计算机 应届生 程序员 软件工程师 软件开发 编程语言 操作系统 数据结构 软件工程 信息安全 工程师 互联网大厂 数据库 算力 芯片 算法 机器人 动物保护 流浪动物 流浪猫 基因编辑 生物学 心理学 脑科学 食品安全 新能源 压力测试 材料科学 医学 大学教育 高等教育 家庭教育 高考志愿 高考生 高考 本科生 招生 考研 科研 学术研究 博士生 研究生 导师 论文 退学 课题 学历 学区房 子女教育 家庭关系 亲密关系 童年 留学生 留学 考公 公务员 职业规划 职业选择 职场 失业 大厂 劳动法 劳动仲裁 创业 求职 面试 工作压力 薪资 就业 招聘 行业发展 上班 裁员 副业 交易员 资产配置 价值投资 金融专业 土地财政 房产税 房价 房地产 比特币 股票 炒股 金融市场 货币政策 基金 股票市场 股市 投资 财政 金融体系 通货膨胀 银行 证券 税收 消费主义 社会地位 阶层流动 社会阶层 历史 人口结构 法律 权力 政治 制度 立法 三国 曹操 孔融 动物福利 香港 认知偏差 认知能力 决策 焦虑 抑郁 星座 占卜 工作效率 财富自由 家庭 社交 焦虑症 原生家庭 心理创伤 房子 超市 真理 谎言 电影 戏剧 面食 饺子 馒头 肉夹馍 西安 美食 旅行 宠物 生活习惯 睡懒觉 晚睡 时间管理 稳定盈利 普通家庭 失败经历 古董 收藏品 网络游戏 饮食 热量 营养 碳水 主食 饮食习惯 阅读 书籍 名著 读研 央企 国家数据集团 运营商 知识付费 因子检验 因子 量化投资 情绪障碍 人际交往 职场文化 数据分析 法律保护 保护条例 心理咨询 选专业 计算机系 计算机学院 博士退学".split(
-    " ",
-  );
-const domainPhrases: Record<string, string> = {
-  教育与流动:
-    "大学 高等教育 教育 高考 学生 学校 家庭教育 计算机专业 志愿 专业 学历 读研 导师 留学 考研 香港 退学 本科生 研究生 应届生 出国",
-  劳动与组织:
-    "劳动 就业 招聘 面试 失业 企业 薪资 工资 副业 考公 上班 程序员 大厂 裁员 职场 工作效率",
-  市场与资本:
-    "股市 股票 证券 投资 价值投资 基金 房地产 房子 房价 金融市场 资产配置 炒股 土地财政 房产税",
-  历史与制度:
-    "历史 立法 法律 制度 央企 战争 国家数据集团 国家 三国 曹操 孔融 政治 动物保护 劳动法",
-  工程与计算:
-    "工程师 计算机学院 程序员 操作系统 软件工程 算法 数据库 计算机专业 计算机 计算机系 硬件 芯片 编程 代码",
-  心理与选择:
-    "社交 情绪 亲密关系 心理 自我 焦虑 占卜 星座 人际交往 家庭 认知 心理学 情绪障碍 时间管理 生活习惯 睡懒觉",
-  模型与学习:
-    "机器学习 AI 大模型 算法 人工智能 数学猜想 模型 因子检验 强化学习 机器人 数学证明 数学竞赛 算力",
-  自然与实验:
-    "遗传 基因 生物学 动物保护 动物 量子 医学 外貌 长相 热量 营养 能源 食品安全 实验 物理 数学 机器人",
-  研究与方法: "研究生 科研 导师 论文 课题 读研 学术研究 博士生 退学 数学博士",
-};
-const vocabulary = [
-  ...new Set([
-    ...phrases,
-    ...Object.values(domainPhrases).flatMap((x) => x.split(" ")),
-  ]),
-];
+const vocabulary = [...new Set(domains.flatMap(d => d.keywords))];
 function concepts(text: string) {
   const value = text.toLowerCase();
   return vocabulary.filter((p) => value.includes(p.toLowerCase()));
@@ -83,11 +56,12 @@ export function subtopics(sources: Source[]) {
   const allNames = new Set<string>();
   for (const [region, group] of groups) {
     const df: Vector = new Map();
-    const documents = group.map((s) => {
+    const titles = group.map(s => ({ words: terms(s.title), phrases: concepts(s.title) }));
+    const documents = group.map((s, i) => {
       const v: Vector = new Map();
-      for (const phrase of concepts(s.title))
+      for (const phrase of titles[i].phrases)
         v.set(phrase, (v.get(phrase) ?? 0) + 6);
-      for (const term of terms(s.title)) v.set(term, (v.get(term) ?? 0) + 4);
+      for (const term of titles[i].words) v.set(term, (v.get(term) ?? 0) + 4);
       for (const term of terms(s.text.slice(0, 160)))
         v.set(term, (v.get(term) ?? 0) + 1);
       for (const key of v.keys()) df.set(key, (df.get(key) ?? 0) + 1);
@@ -136,9 +110,14 @@ export function subtopics(sources: Source[]) {
     for (let n = 0; n < k; n++) {
       const members = group.filter((_, i) => labels[i] === n);
       if (!members.length) continue;
-      const topicText = members.map((m) => m.title).join(" ");
-      const titleWords = new Set(terms(topicText));
-      const topicTerms = new Set(concepts(topicText));
+      const privateSources = members.filter((s) => s.origin === "personal");
+      const titleWords = new Set<string>();
+      const topicTerms = new Set<string>();
+      for (const [i, title] of titles.entries()) {
+        if (labels[i] !== n || (privateSources.length && group[i].origin !== "personal")) continue;
+        for (const t of title.words) titleWords.add(t);
+        for (const t of title.phrases) topicTerms.add(t);
+      }
       const scored = [...centers[n]]
         .filter(
           ([t]) => (titleWords.has(t) || topicTerms.has(t)) && !used.has(t),
@@ -150,12 +129,7 @@ export function subtopics(sources: Source[]) {
         }))
         .sort((a, b) => b.score - a.score || a.term.localeCompare(b.term));
       const candidates = scored.filter((t) => topicTerms.has(t.term));
-      const domain = new Set((domainPhrases[region] ?? "").split(" "));
-      const top =
-        candidates.find((t) => domain.has(t.term))?.term ??
-        candidates[0]?.term ??
-        scored[0]?.term ??
-        region;
+      const top = candidates[0]?.term ?? scored[0]?.term ?? region;
       used.add(top);
       let name = top;
       if (allNames.has(name)) name = region + " · " + top;
@@ -166,7 +140,6 @@ export function subtopics(sources: Source[]) {
         s.region = region;
         s.cluster = name;
       }
-      const privateSources = members.filter((s) => s.origin === "personal");
       const ages = privateSources
         .filter((s) => s.created)
         .map((s) => (now - s.created!) / (365.25 * 86400))
@@ -185,4 +158,33 @@ export function subtopics(sources: Source[]) {
     }
   }
   return clusters;
+}
+
+/** Rank terms by personal title frequency and their specificity to this region. */
+export function personalRegions(sources: Source[]) {
+  type PersonalRegion = { titles: Map<string, number>; terms: Map<string, number> };
+  const regions = new Map<string, PersonalRegion>();
+  const frequency = new Map<string, number>();
+  for (const s of sources) {
+    if (s.origin !== "personal" || !s.title) continue;
+    const region = domainOf(s.region ?? s.cluster)?.region ?? s.region ?? s.cluster;
+    const group = regions.get(region) ?? { titles: new Map<string, number>(), terms: new Map<string, number>() };
+    regions.set(region, group);
+    group.titles.set(s.title, (group.titles.get(s.title) ?? 0) + 1 + Math.log1p(Math.max(0, s.votes ?? 0)));
+    const named = concepts(s.title);
+    const literal = terms(s.title).filter(t => !named.some(n => n.toLowerCase().includes(t)));
+    for (const word of new Set([...named, ...literal])) {
+      if (!group.terms.has(word)) frequency.set(word, (frequency.get(word) ?? 0) + 1);
+      group.terms.set(word, (group.terms.get(word) ?? 0) + (named.includes(word) ? 3 : 1));
+    }
+  }
+  return [...regions].map(([region, group]) => {
+    const score = ([word, count]: [string, number]) => count * Math.log1p(regions.size / frequency.get(word)!) * Math.min(word.length, 4);
+    const ranked = [...group.terms].sort((a, b) => score(b) - score(a) || a[0].localeCompare(b[0]));
+    const titles = [...group.titles].sort((a, b) => b[1] - a[1] || a[0].localeCompare(b[0])).slice(0, 6).map(([title]) => title);
+    const first = ranked[0]?.[0] ?? titles[0].replace(/[？?！!。]/g, '').slice(0, 10);
+    const second = ranked.find(([t]) => !first.includes(t) && !t.includes(first) && first.length + t.length < 10)?.[0];
+    const label = second ? first + '与' + second : first.length < 4 ? first + '专题' : first.slice(0, 10);
+    return { region, label: label || region, titles };
+  });
 }

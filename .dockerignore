@@ -1,0 +1,12 @@
+node_modules
+.next
+.git
+.env*
+.runtime_cache
+.codex-tasks
+.codex
+.agents
+.aws
+.sessions
+*.tsbuildinfo
+*.log

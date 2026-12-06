@@ -8,6 +8,7 @@ export interface Source {
   headline: string
   badge?: string
   authority?: string | number
+  imported?: boolean
   followed?: boolean
   votes?: number
   created?: number // Unix seconds
@@ -44,6 +45,9 @@ export interface Insight {
   choice?: number
 }
 export interface Graph {
+  schema?: number
+  regionLabels?: Record<string, string>
+  favlists?: { title: string; count: number; isPublic?: boolean }[]
   clusters?: {
     id?: string
     name: string
